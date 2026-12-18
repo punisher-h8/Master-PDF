@@ -47,7 +47,7 @@ fun attemptAutoSignIn(
         return
     }
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        webClientId(context)
     } catch (_: Exception) {
         onUnauthenticated()
         return
@@ -85,7 +85,7 @@ fun onGoogleSignInClicked(
     onAuthCancelled: () -> Unit = {}
 ) {
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        webClientId(context)
     } catch (_: Exception) {
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
         return
@@ -132,4 +132,15 @@ fun signOutFromGoogle(
             }
         }
     }
+}
+
+/**
+ * Looks up `default_web_client_id` by name instead of via `R.string`. The Google Services plugin only
+ * generates that string when google-services.json contains an OAuth web client; resolving it at
+ * runtime keeps the project compiling without one (sign-in then reports "not configured").
+ */
+private fun webClientId(context: Context): String {
+    val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    require(id != 0) { "default_web_client_id not generated" }
+    return context.getString(id)
 }
