@@ -8,6 +8,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -61,6 +62,11 @@ fun attemptAutoSignIn(
         .addCredentialOption(googleIdOption)
         .build()
     scope.launch {
+        // This is a silent, no-UI attempt: whether there's no saved account
+        // (NoCredentialException) or something else fails, the outcome is the same --
+        // fall back to the normal sign-in screen -- so one broad catch is correct here,
+        // not a CredentialManagerMisuse bug.
+        @Suppress("CredentialManagerMisuse")
         try {
             val cred = credentialManager.getCredential(context, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -108,6 +114,9 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google account available on this device: ${e.message}")
+            onAuthError("No Google account found on this device. Add one in Settings, then try again.")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Sign in failed")
@@ -139,6 +148,7 @@ fun signOutFromGoogle(
  * generates that string when google-services.json contains an OAuth web client; resolving it at
  * runtime keeps the project compiling without one (sign-in then reports "not configured").
  */
+@Suppress("DiscouragedApi")
 private fun webClientId(context: Context): String {
     val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
     require(id != 0) { "default_web_client_id not generated" }
