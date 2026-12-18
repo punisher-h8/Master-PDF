@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="pdfs"
+        path="pdfs/" />
+    <files-path
+        name="protected_pdfs"
+        path="protected_pdfs/" />
+    <files-path
+        name="exports"
+        path="exports/" />
+    <cache-path
+        name="shared_pdfs"
+        path="shared_pdfs/" />
+    <cache-path
+        name="camera_scans"
+        path="camera_scans/" />
+    <cache-path
+        name="exported_images"
+        path="exported_images/" />
+</paths>

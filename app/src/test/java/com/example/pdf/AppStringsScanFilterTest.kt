@@ -1,0 +1,36 @@
+package com.example.pdf
+
+import com.example.data.ScanFilterMode
+import com.example.ui.i18n.ArabicStrings
+import com.example.ui.i18n.EnglishStrings
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AppStringsScanFilterTest {
+
+    @Test
+    fun `the two new filter modes have distinct non-blank labels in both languages`() {
+        for (strings in listOf(ArabicStrings, EnglishStrings)) {
+            val shadow = strings.scanFilterLabel(ScanFilterMode.SHADOW_REMOVAL)
+            val auto = strings.scanFilterLabel(ScanFilterMode.AUTO_ENHANCE)
+            assertTrue(shadow.isNotBlank())
+            assertTrue(auto.isNotBlank())
+            assertNotEquals(shadow, auto)
+        }
+    }
+
+    @Test
+    fun `the new slider and caption strings are non-blank in both languages`() {
+        for (strings in listOf(ArabicStrings, EnglishStrings)) {
+            assertTrue(strings.scanIntensityLabel().isNotBlank())
+            assertTrue(strings.scanSharpenLabel().isNotBlank())
+            assertTrue(strings.scanSharpenPreviewOnlyHint().isNotBlank())
+        }
+    }
+}

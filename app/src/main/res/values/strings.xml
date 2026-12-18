@@ -1,0 +1,66 @@
+<resources>
+    <string name="app_name">Master PDF</string>
+    <string name="widget_no_documents">No documents yet</string>
+    <string name="widget_open_button">Open</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_bookmarks">Bookmarks</string>
+
+    <string name="action_open_pdf">Open PDF</string>
+    <string name="action_create_pdf">Create PDF</string>
+    <string name="action_share">Share</string>
+    <string name="action_export_copy">Save copy</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_favorite">Favorite</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_back">Back</string>
+    <string name="action_search">Search documents</string>
+    <string name="action_clear_search">Clear search</string>
+    <string name="action_toggle_layout">Switch layout view</string>
+
+    <string name="filter_all">All</string>
+    <string name="filter_favorites">Favorites</string>
+    <string name="filter_created">Created</string>
+    <string name="filter_imported">Imported</string>
+
+    <string name="hero_title">Your PDF Desk</string>
+    <string name="hero_subtitle">Read, annotate, compose, and bind documents directly on your device.</string>
+    <string name="empty_library_title">No documents found</string>
+    <string name="empty_library_subtitle">Open any PDF from your device or craft a fresh document in Studio.</string>
+
+    <string name="studio_header_title">PDF Studio</string>
+    <string name="studio_header_subtitle">Build, combine, and refine real PDF documents offline.</string>
+    <string name="tool_compose_title">Write to PDF</string>
+    <string name="tool_compose_desc">Draft structured notes or essays with editorial page layouts.</string>
+    <string name="tool_images_title">Photos to PDF</string>
+    <string name="tool_images_desc">Select images from your gallery and bind them into a crisp PDF.</string>
+    <string name="tool_merge_title">Merge PDFs</string>
+    <string name="tool_merge_desc">Combine multiple PDF documents into one ordered folio.</string>
+    <string name="tool_split_title">Extract Pages</string>
+    <string name="tool_split_desc">Pull a custom page range out of any PDF into a new file.</string>
+
+    <string name="bookmarks_header_title">Bookmarks</string>
+    <string name="bookmarks_header_subtitle">Saved passages and quick page markers across your library.</string>
+    <string name="bookmarks_empty_title">No bookmarks yet</string>
+    <string name="bookmarks_empty_subtitle">Tap the bookmark ribbon while reading any PDF to mark important pages.</string>
+
+    <string name="reader_mode_daylight">Daylight</string>
+    <string name="reader_mode_sepia">Sepia</string>
+    <string name="reader_mode_night">Night Ink</string>
+    <string name="reader_annotate">Markup</string>
+    <string name="reader_pages">Pages</string>
+    <string name="reader_bookmark_page">Bookmark page</string>
+    <string name="reader_export_annotated">Export with markup</string>
+    <string name="reader_undo">Undo stroke</string>
+    <string name="reader_clear_page">Clear page</string>
+    <string name="reader_pen">Pen</string>
+    <string name="reader_highlighter">Highlight</string>
+    <string name="reader_zoom_reset">Reset zoom</string>
+
+    <string name="cd_studio_banner">Editorial layered paper studio artwork</string>
+    <string name="cd_empty_library">Stacked notebooks and bookmark illustration</string>
+    <string name="cd_pdf_thumbnail">PDF page preview thumbnail</string>
+    <string name="cd_more_options">More document options</string>
+</resources>
