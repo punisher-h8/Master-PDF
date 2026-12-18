@@ -1,0 +1,34 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Global default-deny safety net
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/projects/{projectId}/{fileName} {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == userId;
+      }
+
+      function isValidProjectId() {
+        return projectId is string && projectId.matches('^[a-zA-Z0-9_\\-]{1,128}$');
+      }
+
+      function isDocumentFile() {
+        return fileName == 'document.pdf';
+      }
+
+      allow read: if isOwner() && isValidProjectId() && isDocumentFile();
+
+      allow create, update: if isOwner() &&
+                               isValidProjectId() &&
+                               isDocumentFile() &&
+                               request.resource.size <= 50 * 1024 * 1024 &&
+                               request.resource.contentType == 'application/pdf';
+
+      allow delete: if isOwner() && isValidProjectId() && isDocumentFile();
+    }
+  }
+}

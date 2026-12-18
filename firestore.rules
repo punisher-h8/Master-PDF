@@ -1,0 +1,190 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidLanguage(lang) {
+      return lang in ['EN', 'AR'];
+    }
+
+    function isValidThemeMode(mode) {
+      return mode in ['SYSTEM', 'LIGHT', 'DARK'];
+    }
+
+    function isValidStylePalette(palette) {
+      return palette in ['CRIMSON_EDITORIAL', 'ROYAL_INDIGO', 'EMERALD_ATELIER', 'OBSIDIAN_GOLD'];
+    }
+
+    function isValidSourceType(src) {
+      return src in ['IMPORTED', 'CREATED', 'SCANNED', 'IMAGES', 'MERGED', 'EXTRACTED', 'EDITED', 'WATERMARKED', 'GUIDE'];
+    }
+
+    function isValidPaperStyle(style) {
+      return style in ['EDITORIAL_CLASSIC', 'CLEAN_MODERN', 'WARM_IVORY', 'GRID_NOTES'];
+    }
+
+    function isValidPageSize(sz) {
+      return sz in ['A4', 'LETTER'];
+    }
+
+    // Validation Helper 1: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 80 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+             data.language is string && isValidLanguage(data.language) &&
+             data.themeMode is string && isValidThemeMode(data.themeMode) &&
+             data.stylePalette is string && isValidStylePalette(data.stylePalette) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Helper 2: CloudPdfProject
+    function isValidCloudPdfProject(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 140 &&
+             (!('subtitle' in data) || data.subtitle == null || (data.subtitle is string && data.subtitle.size() <= 200)) &&
+             data.sourceType is string && isValidSourceType(data.sourceType) &&
+             data.pageCount is int && data.pageCount >= 1 && data.pageCount <= 10000 &&
+             data.lastReadPage is int && data.lastReadPage >= 0 && data.lastReadPage <= 10000 &&
+             data.favorite is bool &&
+             (!('paperStyle' in data) || data.paperStyle == null || (data.paperStyle is string && isValidPaperStyle(data.paperStyle))) &&
+             (!('pageSize' in data) || data.pageSize == null || (data.pageSize is string && isValidPageSize(data.pageSize))) &&
+             (!('editableBody' in data) || data.editableBody == null || (data.editableBody is string && data.editableBody.size() <= 120000)) &&
+             (!('watermarkText' in data) || data.watermarkText == null || (data.watermarkText is string && data.watermarkText.size() <= 100)) &&
+             (!('annotationsSummary' in data) || data.annotationsSummary == null || (data.annotationsSummary is string && data.annotationsSummary.size() <= 150000)) &&
+             (!('localFileName' in data) || data.localFileName == null || (data.localFileName is string && data.localFileName.size() <= 260)) &&
+             (!('fileSizeBytes' in data) || data.fileSizeBytes == null || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 2000000000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Helper 3: CloudBookmark
+    function isValidCloudBookmark(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.projectId is string && isValidId(data.projectId) &&
+             data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 140 &&
+             data.pageIndex is int && data.pageIndex >= 0 && data.pageIndex <= 10000 &&
+             data.totalPages is int && data.totalPages >= 1 && data.totalPages <= 10000 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 140 &&
+             (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 1000)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Collection 1: /users/{userId}
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'language', 'themeMode', 'stylePalette', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'language', 'themeMode', 'stylePalette', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'language', 'themeMode', 'stylePalette', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Collection 2: /users/{userId}/projects/{projectId}
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'sourceType', 'pageCount', 'lastReadPage', 'favorite', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'subtitle', 'sourceType', 'pageCount',
+                           'lastReadPage', 'favorite', 'paperStyle', 'pageSize',
+                           'editableBody', 'watermarkText', 'annotationsSummary',
+                           'localFileName', 'fileSizeBytes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudPdfProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         isValidCloudPdfProject(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Edit project metadata or content
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'subtitle', 'sourceType', 'pageCount', 'lastReadPage',
+                             'favorite', 'paperStyle', 'pageSize', 'editableBody',
+                             'watermarkText', 'annotationsSummary', 'localFileName',
+                             'fileSizeBytes', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      // Collection 3: /users/{userId}/bookmarks/{bookmarkId}
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(bookmarkId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'projectTitle', 'pageIndex', 'totalPages', 'label', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'projectId', 'projectTitle', 'pageIndex',
+                           'totalPages', 'label', 'note', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCloudBookmark(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         isValidCloudBookmark(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['projectTitle', 'pageIndex', 'totalPages', 'label', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+    }
+  }
+}
