@@ -84,6 +84,14 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+
+  lint {
+    disable += setOf(
+      // arm64-v8a-only is a deliberate size trade-off (see the abiFilters comment above);
+      // x86_64 support for Chromebooks is intentionally not included.
+      "ChromeOsAbiSupport",
+    )
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
