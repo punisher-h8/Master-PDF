@@ -32,7 +32,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     Context.MODE_PRIVATE
                 )
                 // Synchronous commit() ensures the secret is written before
-                // DebugAppCheckProviderFactory reads it.
+                // DebugAppCheckProviderFactory reads it. apply()'s background write would race
+                // with installAppCheckProviderFactory() a few lines below — do not change this
+                // to apply() to silence the ApplySharedPref lint warning.
+                @Suppress("ApplySharedPref")
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
@@ -46,6 +49,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
+            // getIdentifier(), not R.string.recaptcha_site_key: that resource only exists when
+            // the .env-backed Secrets Gradle Plugin generated it for this build, so a
+            // compile-time reference would fail the build whenever it's absent.
+            @Suppress("DiscouragedApi")
             val resId = context.resources.getIdentifier(
                 RECAPTCHA_SITE_KEY_RES,
                 "string",

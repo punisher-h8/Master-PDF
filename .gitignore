@@ -17,3 +17,9 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+
+# Real release signing key and Firebase config: never commit these, even though CI supplies
+# them from repository secrets and they are not meant to live in git at all.
+*.jks
+*.keystore
+google-services.json
