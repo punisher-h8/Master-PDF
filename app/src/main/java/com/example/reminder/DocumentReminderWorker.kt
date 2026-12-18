@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -62,6 +63,9 @@ class DocumentReminderWorker(appContext: Context, params: WorkerParameters) : Co
     }
 
     private fun ensureChannel(context: Context) {
+        // Notification channels only exist on API 26+; minSdk is 24, so this must be guarded
+        // or the app crashes on Android 7.0/7.1 as soon as a reminder fires.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (manager.getNotificationChannel(CHANNEL_ID) == null) {
             manager.createNotificationChannel(

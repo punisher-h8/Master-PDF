@@ -501,7 +501,16 @@ object PdfSecurityAndToolsEngine {
         return k.copyOf(32)
     }
 
-    /** Algorithm 10: builds and AES-256-ECB-encrypts the 16-byte Perms entry. */
+    /**
+     * Algorithm 10: builds and AES-256-ECB-encrypts the 16-byte Perms entry.
+     *
+     * ECB is normally unsafe because it repeats the same ciphertext for repeated plaintext
+     * blocks, but ISO 32000-2 Algorithm 10 explicitly mandates AES-256-ECB-no-padding here, on
+     * exactly one 16-byte block — there is no "repeated block" pattern to leak. A PDF reader
+     * that doesn't get this exact bytes-in/bytes-out would reject the file, so this is spec
+     * compliance, not a choice between algorithms.
+     */
+    @Suppress("GetInstance")
     private fun computePerms(fileKey: ByteArray, permissions: Int, encryptMetadata: Boolean): ByteArray {
         val buf = ByteArray(16)
         buf[0] = (permissions and 0xFF).toByte()
