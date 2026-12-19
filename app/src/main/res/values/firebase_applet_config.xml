@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-pdfmaste-5069c2ca-973d-4372-b3c4-daaef8b8237f</string>
+    <string name="firestore_database_id" translatable="false">(default)</string>
     <string name="recaptcha_site_key" translatable="false">6LdOjUMuAAAAAKMOEim4EnILYesDq0Tf1wrqpAmR</string>
 </resources>

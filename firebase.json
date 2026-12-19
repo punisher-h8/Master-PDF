@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-pdfmaste-5069c2ca-973d-4372-b3c4-daaef8b8237f",
+      "database": "(default)",
       "rules": "firestore.rules"
     }
   ],
