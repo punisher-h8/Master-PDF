@@ -515,7 +515,7 @@ class FolioViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             val charCount = if (language == AppLanguage.AR) {
-                _snackbarMessage.value = tr("Scanning Arabic text — downloading language data on first use, this may take a moment...", "جارٍ مسح النص العربي… قد يستغرق أول استخدام وقتًا لتنزيل بيانات اللغة.")
+                _snackbarMessage.value = tr("Scanning text — downloading language data on first use, this may take a moment...", "جارٍ مسح النص… قد يستغرق أول استخدام وقتًا لتنزيل بيانات اللغة.")
                 repository.ocrDocumentArabic(doc)
             } else {
                 repository.ocrDocument(doc)
@@ -524,7 +524,7 @@ class FolioViewModel(
             _snackbarMessage.value = if (charCount != null) {
                 tr("OCR found $charCount characters of text — this document is now searchable by content.", "تم التعرف على $charCount حرفًا — أصبح البحث في محتوى هذا الملف ممكنًا.")
             } else if (language == AppLanguage.AR) {
-                tr("OCR found no recognizable Arabic text, or the language data could not be downloaded. Check your connection and try again.", "لم يُعثر على نص عربي واضح، أو تعذّر تنزيل بيانات اللغة. تحقق من الاتصال وحاول مجددًا.")
+                tr("OCR found no recognizable text, or the language data could not be downloaded. Check your connection and try again.", "لم يُعثر على نص واضح، أو تعذّر تنزيل بيانات اللغة. تحقق من الاتصال وحاول مجددًا.")
             } else {
                 tr("OCR found no recognizable text in this document.", "لم يُعثر على نص واضح في هذا الملف.")
             }

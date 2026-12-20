@@ -25,8 +25,12 @@ private const val ARABIC_LANGUAGE_CODE = "ara"
 // much smaller than the "best" (accuracy-tuned) set, which is a better fit for a one-time
 // in-app download. Pin to a specific release-less "main" ref isn't ideal for reproducibility,
 // but tessdata_fast's ara.traineddata is stable and rarely changes.
-private const val ARABIC_TRAINEDDATA_URL =
-    "https://github.com/tesseract-ocr/tessdata_fast/raw/main/ara.traineddata"
+private const val TRAINEDDATA_BASE_URL =
+    "https://github.com/tesseract-ocr/tessdata_fast/raw/main/"
+
+// Arabic documents often mix in English words, numbers and names, and users read English
+// PDFs with the app in Arabic too, so recognize both scripts in one pass.
+private val OCR_LANGUAGES = listOf(ARABIC_LANGUAGE_CODE, "eng")
 
 /**
  * OCR for Arabic-script scans, using Tesseract (via Tesseract4Android) instead of ML Kit —
@@ -42,18 +46,22 @@ object PdfArabicOcrEngine {
     private fun tessDataDir(context: Context): File =
         File(context.filesDir, "tessdata").apply { if (!exists()) mkdirs() }
 
-    private fun trainedDataFile(context: Context): File =
-        File(tessDataDir(context), "$ARABIC_LANGUAGE_CODE.traineddata")
+    private fun trainedDataFile(context: Context, language: String = ARABIC_LANGUAGE_CODE): File =
+        File(tessDataDir(context), "$language.traineddata")
 
     /** True once the Arabic trained-data file is present locally (no network needed after this). */
-    fun isArabicDataReady(context: Context): Boolean = trainedDataFile(context).exists()
+    fun isArabicDataReady(context: Context): Boolean = OCR_LANGUAGES.all { trainedDataFile(context, it).exists() }
 
-    /** Downloads the Arabic trained-data file if it isn't already cached. Needs network access. */
-    private suspend fun ensureArabicTrainedData(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val file = trainedDataFile(context)
+    /** Downloads every OCR trained-data file that isn't already cached. Needs network access. */
+    private suspend fun ensureArabicTrainedData(context: Context): Boolean =
+        OCR_LANGUAGES.all { ensureTrainedData(context, it) }
+
+    /** Downloads one trained-data file if it isn't already cached. Needs network access. */
+    private suspend fun ensureTrainedData(context: Context, language: String): Boolean = withContext(Dispatchers.IO) {
+        val file = trainedDataFile(context, language)
         if (file.exists() && file.length() > 0L) return@withContext true
         try {
-            val connection = URL(ARABIC_TRAINEDDATA_URL).openConnection() as HttpURLConnection
+            val connection = URL("$TRAINEDDATA_BASE_URL$language.traineddata").openConnection() as HttpURLConnection
             connection.connectTimeout = 15_000
             connection.readTimeout = 60_000
             connection.connect()
@@ -88,7 +96,7 @@ object PdfArabicOcrEngine {
             val pfd = PdfEngine.openFileDescriptor(context, doc.uriString, doc.isLocalFile) ?: return@withContext null
             val tess = TessBaseAPI()
             try {
-                if (!tess.init(context.filesDir.absolutePath, ARABIC_LANGUAGE_CODE)) return@withContext null
+                if (!tess.init(context.filesDir.absolutePath, OCR_LANGUAGES.joinToString("+"))) return@withContext null
                 PdfRenderer(pfd).use { renderer ->
                     val pageCount = minOf(renderer.pageCount, MAX_OCR_PAGES)
                     if (pageCount == 0) return@withContext null
