@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- These strings are looked up by name at runtime (getIdentifier), which resource shrinking
-     can't see, so release builds would otherwise drop them and break Google sign-in / App Check. -->
+     can't see, so release builds would otherwise drop them and break Google sign-in. -->
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@string/default_web_client_id,@string/recaptcha_site_key" />
+    tools:keep="@string/default_web_client_id" />

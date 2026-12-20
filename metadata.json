@@ -1,6 +1,0 @@
-{
-  "name": "Master PDF",
-  "description": "Bilingual Arabic & English PDF reader, document scanner, editor, converter, and cloud-synced studio for Android.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
