@@ -3,6 +3,7 @@ package com.example.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -296,7 +297,14 @@ fun MasterPdfTheme(
             colorScheme = colorScheme,
             typography = folioTypography(isArabic = isArabic, fontScale = settings.fontScale),
             shapes = FolioShapes,
-            content = content
+            content = {
+                // Without this, content outside a Surface with a theme color (transparent
+                // Scaffold, translucent bars) falls back to black: invisible in dark mode.
+                CompositionLocalProvider(
+                    LocalContentColor provides colorScheme.onBackground,
+                    content = content
+                )
+            }
         )
     }
 }

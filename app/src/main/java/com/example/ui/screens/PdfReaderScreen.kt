@@ -189,6 +189,9 @@ fun PdfReaderScreen(
             loadError = "Unable to open this PDF file."
         } else {
             sessionRenderer = opened
+            // Must leave the loading state first: scrollToItem suspends until the LazyColumn has
+            // been laid out, and the LazyColumn isn't composed while isLoading is true.
+            isLoading = false
             val targetPage = (initialPage ?: doc.lastReadPage).coerceIn(0, (opened.pageCount - 1).coerceAtLeast(0))
             listState.scrollToItem(targetPage)
         }
