@@ -236,6 +236,9 @@ class FolioViewModel(
         }
     }
 
+    private fun tr(en: String, ar: String): String =
+        if (appearanceSettings.value.language == AppLanguage.AR) ar else en
+
     fun clearSnackbar() {
         _snackbarMessage.value = null
     }
@@ -363,7 +366,7 @@ class FolioViewModel(
         if (strokes.isEmpty()) return
         viewModelScope.launch {
             repository.saveSignature(name, strokes)
-            _snackbarMessage.value = name.ifBlank { "Signature" }
+            _snackbarMessage.value = name.ifBlank { tr("Signature", "توقيع") }
         }
     }
 
@@ -389,7 +392,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Signature failed."
+                _snackbarMessage.value = err.message ?: tr("Signature failed.", "تعذّر حفظ التوقيع.")
             }
         }
     }
@@ -481,9 +484,9 @@ class FolioViewModel(
             _isBusy.value = false
             result.onSuccess { doc ->
                 syncLocalDocToCloud(doc)
-                _snackbarMessage.value = "Signed: ${doc.title}"
+                _snackbarMessage.value = tr("Signed: ${doc.title}", "تم التوقيع: ${doc.title}")
             }.onFailure { err ->
-                _snackbarMessage.value = err.message ?: "Could not sign this PDF."
+                _snackbarMessage.value = err.message ?: tr("Could not sign this PDF.", "تعذّر توقيع هذا الملف.")
             }
         }
     }
@@ -503,7 +506,7 @@ class FolioViewModel(
                 _snackbarMessage.value = doc.title
                 onCreated(doc)
             }.onFailure { err ->
-                _snackbarMessage.value = err.message ?: "Could not fill out this PDF form."
+                _snackbarMessage.value = err.message ?: tr("Could not fill out this PDF form.", "تعذّر تعبئة نموذج هذا الملف.")
             }
         }
     }
@@ -512,18 +515,18 @@ class FolioViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             val charCount = if (language == AppLanguage.AR) {
-                _snackbarMessage.value = "Scanning Arabic text — downloading language data on first use, this may take a moment..."
+                _snackbarMessage.value = tr("Scanning Arabic text — downloading language data on first use, this may take a moment...", "جارٍ مسح النص العربي… قد يستغرق أول استخدام وقتًا لتنزيل بيانات اللغة.")
                 repository.ocrDocumentArabic(doc)
             } else {
                 repository.ocrDocument(doc)
             }
             _isBusy.value = false
             _snackbarMessage.value = if (charCount != null) {
-                "OCR found $charCount characters of text — this document is now searchable by content."
+                tr("OCR found $charCount characters of text — this document is now searchable by content.", "تم التعرف على $charCount حرفًا — أصبح البحث في محتوى هذا الملف ممكنًا.")
             } else if (language == AppLanguage.AR) {
-                "OCR found no recognizable Arabic text, or the language data could not be downloaded. Check your connection and try again."
+                tr("OCR found no recognizable Arabic text, or the language data could not be downloaded. Check your connection and try again.", "لم يُعثر على نص عربي واضح، أو تعذّر تنزيل بيانات اللغة. تحقق من الاتصال وحاول مجددًا.")
             } else {
-                "OCR found no recognizable text in this document."
+                tr("OCR found no recognizable text in this document.", "لم يُعثر على نص واضح في هذا الملف.")
             }
         }
     }
@@ -534,7 +537,7 @@ class FolioViewModel(
             val result = repository.exportToWord(sourceDoc)
             _isBusy.value = false
             result.onSuccess { uri -> onReady(uri) }
-                .onFailure { err -> _snackbarMessage.value = err.message ?: "Could not export this PDF to Word." }
+                .onFailure { err -> _snackbarMessage.value = err.message ?: tr("Could not export this PDF to Word.", "تعذّر تصدير هذا الملف إلى Word.") }
         }
     }
 
@@ -549,7 +552,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Could not convert this Word document."
+                _snackbarMessage.value = err.message ?: tr("Could not convert this Word document.", "تعذّر تحويل مستند Word هذا.")
             }
         }
     }
@@ -570,7 +573,7 @@ class FolioViewModel(
                 onCreated(doc)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Compression failed."
+                _snackbarMessage.value = err.message ?: tr("Compression failed.", "تعذّر ضغط الملف.")
             }
         }
     }
@@ -585,10 +588,10 @@ class FolioViewModel(
             val result = repository.lockDocumentWithPassword(sourceDoc, password)
             _isBusy.value = false
             result.onSuccess { updated ->
-                _snackbarMessage.value = "${updated.title} • Locked"
+                _snackbarMessage.value = tr("${updated.title} • Locked", "${updated.title} • مقفل")
                 onLocked(updated)
             }.onFailure { err ->
-                _snackbarMessage.value = err.message ?: "Could not protect PDF."
+                _snackbarMessage.value = err.message ?: tr("Could not protect PDF.", "تعذّر قفل الملف.")
             }
         }
     }
@@ -660,7 +663,7 @@ class FolioViewModel(
                 onImported(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Could not open PDF."
+                _snackbarMessage.value = err.message ?: tr("Could not open PDF.", "تعذّر فتح الملف.")
             }
         }
     }
@@ -684,7 +687,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Could not create PDF."
+                _snackbarMessage.value = err.message ?: tr("Could not create PDF.", "تعذّر إنشاء الملف.")
             }
         }
     }
@@ -705,7 +708,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Scan failed."
+                _snackbarMessage.value = err.message ?: tr("Scan failed.", "تعذّر المسح الضوئي.")
             }
         }
     }
@@ -763,7 +766,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Could not build photo PDF."
+                _snackbarMessage.value = err.message ?: tr("Could not build photo PDF.", "تعذّر إنشاء ملف من الصور.")
             }
         }
     }
@@ -784,7 +787,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Could not save edited PDF."
+                _snackbarMessage.value = err.message ?: tr("Could not save edited PDF.", "تعذّر حفظ الملف المعدّل.")
             }
         }
     }
@@ -807,7 +810,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Watermark failed."
+                _snackbarMessage.value = err.message ?: tr("Watermark failed.", "تعذّر إضافة العلامة المائية.")
             }
         }
     }
@@ -824,10 +827,10 @@ class FolioViewModel(
             val result = repository.exportPdfToGalleryImages(sourceDoc, startPage, endPage, format)
             _isBusy.value = false
             result.onSuccess { count ->
-                _snackbarMessage.value = "Exported $count ${format.extension.uppercase()} image(s) to Gallery"
+                _snackbarMessage.value = tr("Exported $count ${format.extension.uppercase()} image(s) to Gallery", "تم تصدير $count صورة ${format.extension.uppercase()} إلى المعرض")
                 onCompleted(count)
             }.onFailure { err ->
-                _snackbarMessage.value = err.message ?: "Export failed."
+                _snackbarMessage.value = err.message ?: tr("Export failed.", "تعذّر التصدير.")
             }
         }
     }
@@ -847,7 +850,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Merge failed."
+                _snackbarMessage.value = err.message ?: tr("Merge failed.", "تعذّر دمج الملفات.")
             }
         }
     }
@@ -868,7 +871,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Could not build multi-page layout."
+                _snackbarMessage.value = err.message ?: tr("Could not build multi-page layout.", "تعذّر إنشاء تخطيط الصفحات المتعددة.")
             }
         }
     }
@@ -890,7 +893,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Extraction failed."
+                _snackbarMessage.value = err.message ?: tr("Extraction failed.", "تعذّر استخراج الصفحات.")
             }
         }
     }
@@ -906,7 +909,7 @@ class FolioViewModel(
                 onCreated(doc.id)
             }.onFailure { err ->
                 _isBusy.value = false
-                _snackbarMessage.value = err.message ?: "Could not export annotated PDF."
+                _snackbarMessage.value = err.message ?: tr("Could not export annotated PDF.", "تعذّر تصدير الملف مع التعليقات.")
             }
         }
     }
@@ -914,7 +917,7 @@ class FolioViewModel(
     fun openOrRestoreCloudProject(project: CloudPdfProject, onReady: (Long) -> Unit) {
         val uid = currentUserId?.takeIf { it.isNotBlank() }
         if (uid == null) {
-            _snackbarMessage.value = "Sign in to restore this cloud project."
+            _snackbarMessage.value = tr("Sign in to restore this cloud project.", "سجّل الدخول لاستعادة هذا المشروع من السحابة.")
             return
         }
         viewModelScope.launch {
@@ -924,7 +927,7 @@ class FolioViewModel(
             result.onSuccess { doc ->
                 onReady(doc.id)
             }.onFailure { err ->
-                _snackbarMessage.value = err.message ?: "Unable to restore cloud project."
+                _snackbarMessage.value = err.message ?: tr("Unable to restore cloud project.", "تعذّرت استعادة المشروع من السحابة.")
             }
         }
     }
@@ -945,7 +948,7 @@ class FolioViewModel(
             _isBusy.value = true
             val ok = repository.saveDocumentToUri(doc, destUri)
             _isBusy.value = false
-            _snackbarMessage.value = if (ok) doc.title else "Unable to save PDF copy."
+            _snackbarMessage.value = if (ok) doc.title else tr("Unable to save PDF copy.", "تعذّر حفظ نسخة من الملف.")
         }
     }
 
