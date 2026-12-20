@@ -464,13 +464,13 @@ fun StudioHubScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = Color.White.copy(alpha = 0.18f)
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f)
                             ) {
                                 Text(
                                     text = strings.studioSpotlightBadge,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -478,17 +478,17 @@ fun StudioHubScreen(
                                 text = strings.studioSpotlightTitle,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                             Text(
                                 text = strings.studioSpotlightSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.88f)
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.tactileClickable(soundType = UiSoundType.NAV) {
                                         playNav()
                                         onOpenAiAssistant()
@@ -515,8 +515,8 @@ fun StudioHubScreen(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color.White.copy(alpha = 0.18f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f)),
                                     modifier = Modifier.tactileClickable(soundType = UiSoundType.NAV) {
                                         playNav()
                                         onOpenStudyStudio()
@@ -530,13 +530,13 @@ fun StudioHubScreen(
                                         Icon(
                                             Icons.Default.School,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Text(
                                             text = strings.studyFlashcardsTab,
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = Color.White
+                                            color = MaterialTheme.colorScheme.onPrimary
                                         )
                                     }
                                 }

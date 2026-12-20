@@ -176,7 +176,7 @@ fun SettingsAndCloudScreen(
                                     text = safeName.trim().firstOrNull()?.uppercase() ?: "M",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = MaterialTheme.colorScheme.onPrimary
                                 )
                             }
 
