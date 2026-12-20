@@ -147,8 +147,14 @@ class UiSoundFeedbackEngine(context: Context) {
             track.write(samples, 0, samples.size)
             track.play()
 
-            val durationMs = (samples.size * 1000L / SAMPLE_RATE) + 30L
-            Thread.sleep(durationMs)
+            // Wait until the whole sound has actually been played before stopping. A fixed
+            // sleep of the sound's length is not enough: when the audio output is in standby
+            // it takes longer than these ~25 ms sounds to wake up, so stop() used to cut every
+            // click before a single frame reached the speaker (silent on many devices).
+            val deadline = System.currentTimeMillis() + 1_000L
+            while (track.playbackHeadPosition < samples.size && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10L)
+            }
             track.stop()
         } catch (t: Throwable) {
             Log.d(TAG, "Sound playback skipped: ${t.message}")
