@@ -118,12 +118,12 @@ class StudyToolsViewModel(
             try {
                 val pages = loadPages(doc)
                 if (pages.isEmpty()) {
-                    _uiState.update { it.copy(flashcardsState = StudyLoadState.Error("Unable to render pages from this PDF.")) }
+                    _uiState.update { it.copy(flashcardsState = StudyLoadState.Error((if (language == AppLanguage.AR) "تعذّر عرض صفحات هذا الملف." else "Unable to render pages from this PDF."))) }
                     return@launch
                 }
                 val cards = geminiService.generateStudyFlashcards(doc.title, pages, language)
                 if (cards.isEmpty()) {
-                    _uiState.update { it.copy(flashcardsState = StudyLoadState.Error("No flashcards could be generated from this document.")) }
+                    _uiState.update { it.copy(flashcardsState = StudyLoadState.Error((if (language == AppLanguage.AR) "تعذّر إنشاء بطاقات مراجعة من هذا الملف." else "No flashcards could be generated from this document."))) }
                 } else {
                     _uiState.update {
                         it.copy(
@@ -157,12 +157,12 @@ class StudyToolsViewModel(
             try {
                 val pages = loadPages(doc)
                 if (pages.isEmpty()) {
-                    _uiState.update { it.copy(quizState = StudyLoadState.Error("Unable to render pages from this PDF.")) }
+                    _uiState.update { it.copy(quizState = StudyLoadState.Error((if (language == AppLanguage.AR) "تعذّر عرض صفحات هذا الملف." else "Unable to render pages from this PDF."))) }
                     return@launch
                 }
                 val questions = geminiService.generateStudyQuiz(doc.title, pages, language)
                 if (questions.isEmpty()) {
-                    _uiState.update { it.copy(quizState = StudyLoadState.Error("No quiz questions could be generated from this document.")) }
+                    _uiState.update { it.copy(quizState = StudyLoadState.Error((if (language == AppLanguage.AR) "تعذّر إنشاء أسئلة اختبار من هذا الملف." else "No quiz questions could be generated from this document."))) }
                 } else {
                     _uiState.update {
                         it.copy(

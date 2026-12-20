@@ -51,6 +51,12 @@ class AiAssistantViewModel(
     private val openAiService: OpenAiPdfService = OpenAiPdfService()
 ) : ViewModel() {
 
+    /** UI language for error messages; updated by every call that knows it. */
+    @Volatile
+    private var uiLanguage: AppLanguage = AppLanguage.AR
+
+    private fun tr(en: String, ar: String): String = if (uiLanguage == AppLanguage.AR) ar else en
+
     private val _uiState = MutableStateFlow(AiAssistantUiState())
     val uiState: StateFlow<AiAssistantUiState> = _uiState.asStateFlow()
 
@@ -96,6 +102,7 @@ class AiAssistantViewModel(
         provider: AiProvider = AiProvider.GEMINI,
         openAiApiKey: String = ""
     ) {
+        uiLanguage = language
         val doc = _uiState.value.selectedDocument ?: return
         val prompt = aiService.buildQuickActionPrompt(
             action = action,
@@ -115,8 +122,10 @@ class AiAssistantViewModel(
     fun sendUserQuestion(
         question: String,
         provider: AiProvider = AiProvider.GEMINI,
-        openAiApiKey: String = ""
+        openAiApiKey: String = "",
+        language: AppLanguage = uiLanguage
     ) {
+        uiLanguage = language
         val trimmed = question.trim()
         if (trimmed.isEmpty()) return
         sendPromptInternal(
@@ -243,17 +252,17 @@ class AiAssistantViewModel(
                     }
                 } else {
                     _uiState.update {
-                        it.copy(generationState = AiGenerationState.Error("The AI model returned an empty response."))
+                        it.copy(generationState = AiGenerationState.Error(tr("The AI model returned an empty response.", "لم يُرجع نموذج الذكاء الاصطناعي أي رد. حاول مجددًا.")))
                     }
                 }
             } catch (e: OpenAiMissingKeyException) {
                 _uiState.update {
-                    it.copy(generationState = AiGenerationState.Error("Add your OpenAI API key in AI settings to use ChatGPT."))
+                    it.copy(generationState = AiGenerationState.Error(tr("Add your OpenAI API key in AI settings to use ChatGPT.", "أضف مفتاح OpenAI API في إعدادات المساعد الذكي لاستخدام ChatGPT.")))
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI PDF request timed out after fallback attempt", e)
                 _uiState.update {
-                    it.copy(generationState = AiGenerationState.Error("Generation timed out. Please try again."))
+                    it.copy(generationState = AiGenerationState.Error(tr("Generation timed out. Please try again.", "انتهت مهلة الطلب. حاول مجددًا.")))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -262,7 +271,7 @@ class AiAssistantViewModel(
                 _uiState.update {
                     it.copy(
                         generationState = AiGenerationState.Error(
-                            e.localizedMessage ?: "AI request failed."
+                            e.localizedMessage ?: tr("AI request failed.", "تعذّر تنفيذ طلب الذكاء الاصطناعي.")
                         )
                     )
                 }
@@ -278,6 +287,7 @@ class AiAssistantViewModel(
         provider: AiProvider = AiProvider.GEMINI,
         openAiApiKey: String = ""
     ) {
+        uiLanguage = language
         val trimmed = topicPrompt.trim()
         if (trimmed.isEmpty()) return
         activeDraftJob?.cancel()
@@ -309,17 +319,17 @@ class AiAssistantViewModel(
                     onDraftUpdated(result)
                 } else {
                     _uiState.update {
-                        it.copy(draftState = AiGenerationState.Error("Model returned an empty draft."))
+                        it.copy(draftState = AiGenerationState.Error(tr("Model returned an empty draft.", "لم يُرجع النموذج أي مسودة. حاول مجددًا.")))
                     }
                 }
             } catch (e: OpenAiMissingKeyException) {
                 _uiState.update {
-                    it.copy(draftState = AiGenerationState.Error("Add your OpenAI API key in AI settings to use ChatGPT."))
+                    it.copy(draftState = AiGenerationState.Error(tr("Add your OpenAI API key in AI settings to use ChatGPT.", "أضف مفتاح OpenAI API في إعدادات المساعد الذكي لاستخدام ChatGPT.")))
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI draft generation timed out", e)
                 _uiState.update {
-                    it.copy(draftState = AiGenerationState.Error("Generation timed out. Please try again."))
+                    it.copy(draftState = AiGenerationState.Error(tr("Generation timed out. Please try again.", "انتهت مهلة الطلب. حاول مجددًا.")))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -328,7 +338,7 @@ class AiAssistantViewModel(
                 _uiState.update {
                     it.copy(
                         draftState = AiGenerationState.Error(
-                            e.localizedMessage ?: "Draft generation failed."
+                            e.localizedMessage ?: tr("Draft generation failed.", "تعذّر إنشاء المسودة.")
                         )
                     )
                 }

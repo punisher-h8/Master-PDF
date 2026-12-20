@@ -17,6 +17,12 @@ import java.net.URL
 private const val TAG = "OpenAiPdfService"
 private const val OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
 private const val DEFAULT_MODEL = "gpt-4o-mini"
+
+// Tried in order if OpenAI reports the default model as unavailable for this key
+// (retired, or not enabled on the user's project).
+private val FALLBACK_MODELS = listOf("gpt-4.1-mini", "gpt-5-mini")
+
+private class OpenAiModelUnavailableException(message: String) : Exception(message)
 private const val CONNECT_TIMEOUT_MS = 20_000
 private const val READ_TIMEOUT_MS = 60_000
 
@@ -76,7 +82,24 @@ class OpenAiPdfService {
     private suspend fun streamChatCompletion(
         apiKey: String,
         turns: List<OpenAiTurn>,
-        model: String = DEFAULT_MODEL,
+        onChunk: (accumulatedText: String) -> Unit
+    ): String {
+        var lastError: Exception? = null
+        for (model in listOf(DEFAULT_MODEL) + FALLBACK_MODELS) {
+            try {
+                return streamChatCompletionWithModel(apiKey, turns, model, onChunk)
+            } catch (e: OpenAiModelUnavailableException) {
+                Log.w(TAG, "Model $model unavailable, trying the next one")
+                lastError = e
+            }
+        }
+        throw Exception(lastError?.message ?: "OpenAI request failed.")
+    }
+
+    private suspend fun streamChatCompletionWithModel(
+        apiKey: String,
+        turns: List<OpenAiTurn>,
+        model: String,
         onChunk: (accumulatedText: String) -> Unit
     ): String = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) throw OpenAiMissingKeyException()
@@ -117,8 +140,12 @@ class OpenAiPdfService {
             val status = connection.responseCode
             if (status !in 200..299) {
                 val errorBody = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                Log.e(TAG, "OpenAI request failed: $status $errorBody")
-                throw Exception(parseOpenAiError(errorBody, status))
+                Log.e(TAG, "OpenAI request failed: $status")
+                val message = parseOpenAiError(errorBody, status)
+                if (status == 404 || "model_not_found" in errorBody || "does not exist" in errorBody) {
+                    throw OpenAiModelUnavailableException(message)
+                }
+                throw Exception(message)
             }
 
             val accumulated = StringBuilder()
@@ -130,11 +157,13 @@ class OpenAiPdfService {
                     if (data.isEmpty()) continue
                     if (data == "[DONE]") break
                     val delta = runCatching {
-                        JSONObject(data)
+                        val deltaObj = JSONObject(data)
                             .optJSONArray("choices")
                             ?.optJSONObject(0)
                             ?.optJSONObject("delta")
-                            ?.optString("content")
+                        // optString() turns a JSON null into the text "null"; skip it instead.
+                        if (deltaObj == null || deltaObj.isNull("content")) null
+                        else deltaObj.optString("content")
                     }.getOrNull()
                     if (!delta.isNullOrEmpty()) {
                         accumulated.append(delta)

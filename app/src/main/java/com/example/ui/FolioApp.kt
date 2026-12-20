@@ -94,6 +94,7 @@ import com.example.cloud.CloudPdfProject
 import com.example.cloud.CloudSyncRepository
 import com.example.cloud.authStateFlow
 import com.example.cloud.signOutFromGoogle
+import com.example.data.AppLanguage
 import com.example.data.AppPreferencesRepository
 import com.example.data.AppearanceSettings
 import com.example.data.PdfDocumentEntity
@@ -463,7 +464,7 @@ fun FolioApp(
                 }
                 context.startActivity(Intent.createChooser(shareIntent, "${strings.share} ${doc.title}"))
             } else {
-                viewModel.showMessage("Unable to prepare PDF for sharing.")
+                viewModel.showMessage(if (appearanceSettings.language == AppLanguage.AR) "تعذّر تجهيز الملف للمشاركة." else "Unable to prepare PDF for sharing.")
             }
         }
     }
@@ -1143,7 +1144,8 @@ fun FolioApp(
                                     aiViewModel.sendUserQuestion(
                                         question,
                                         appearanceSettings.aiProvider,
-                                        appearanceSettings.openAiApiKey
+                                        appearanceSettings.openAiApiKey,
+                                        appearanceSettings.language
                                     )
                                 },
                                 onClearChat = aiViewModel::clearConversation,

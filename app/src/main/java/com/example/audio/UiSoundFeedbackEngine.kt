@@ -116,7 +116,8 @@ class UiSoundFeedbackEngine(context: Context) {
 
     private fun isDeviceMuted(): Boolean {
         val am = audioManager ?: return false
-        return am.ringerMode == AudioManager.RINGER_MODE_SILENT
+        return am.ringerMode != AudioManager.RINGER_MODE_NORMAL ||
+            am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
     }
 
     private fun playPcm(samples: ShortArray) {
@@ -124,7 +125,7 @@ class UiSoundFeedbackEngine(context: Context) {
         var track: AudioTrack? = null
         try {
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             val format = AudioFormat.Builder()
@@ -170,8 +171,8 @@ class UiSoundFeedbackEngine(context: Context) {
     // ---- Acoustic Micro-Sound Synthesizers ----
 
     private fun synthesizeTapPcm(): ShortArray {
-        // Warm soft wooden/glass click (~26 ms) with quick pitch drop
-        val durationSec = 0.026
+        // Warm soft wooden/glass click (~55 ms) with quick pitch drop
+        val durationSec = 0.055
         val count = (SAMPLE_RATE * durationSec).toInt()
         val pcm = ShortArray(count)
         var phase = 0.0
@@ -181,16 +182,16 @@ class UiSoundFeedbackEngine(context: Context) {
             val freq = 960.0 - 440.0 * progress
             phase += 2.0 * PI * freq / SAMPLE_RATE
             val attack = (i / 18.0).coerceAtMost(1.0)
-            val env = attack * exp(-t * 145.0)
-            val sample = (sin(phase) * 0.78 + sin(phase * 2.04) * 0.22) * env * 0.36
+            val env = attack * exp(-t * 60.0)
+            val sample = (sin(phase) * 0.78 + sin(phase * 2.04) * 0.22) * env * 0.62
             pcm[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         return pcm
     }
 
     private fun synthesizeNavPcm(): ShortArray {
-        // Smooth upward marimba bubble (~36 ms)
-        val durationSec = 0.036
+        // Smooth upward marimba bubble (~65 ms)
+        val durationSec = 0.065
         val count = (SAMPLE_RATE * durationSec).toInt()
         val pcm = ShortArray(count)
         var phase = 0.0
@@ -200,16 +201,16 @@ class UiSoundFeedbackEngine(context: Context) {
             val freq = 580.0 + 340.0 * progress
             phase += 2.0 * PI * freq / SAMPLE_RATE
             val attack = (i / 26.0).coerceAtMost(1.0)
-            val env = attack * exp(-t * 95.0)
-            val sample = (sin(phase) * 0.85 + sin(phase * 1.5) * 0.15) * env * 0.38
+            val env = attack * exp(-t * 48.0)
+            val sample = (sin(phase) * 0.85 + sin(phase * 1.5) * 0.15) * env * 0.62
             pcm[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         return pcm
     }
 
     private fun synthesizeTogglePcm(): ShortArray {
-        // Crisp tactile switch snap (~22 ms)
-        val durationSec = 0.022
+        // Crisp tactile switch snap (~50 ms)
+        val durationSec = 0.050
         val count = (SAMPLE_RATE * durationSec).toInt()
         val pcm = ShortArray(count)
         var phase = 0.0
@@ -219,8 +220,8 @@ class UiSoundFeedbackEngine(context: Context) {
             val freq = 1280.0 - 380.0 * progress
             phase += 2.0 * PI * freq / SAMPLE_RATE
             val attack = (i / 12.0).coerceAtMost(1.0)
-            val env = attack * exp(-t * 175.0)
-            val sample = (sin(phase) * 0.7 + sin(phase * 2.5) * 0.3) * env * 0.34
+            val env = attack * exp(-t * 70.0)
+            val sample = (sin(phase) * 0.7 + sin(phase * 2.5) * 0.3) * env * 0.60
             pcm[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
         }
         return pcm
@@ -235,13 +236,13 @@ class UiSoundFeedbackEngine(context: Context) {
         for (i in 0 until count) {
             val t = i.toDouble() / SAMPLE_RATE
             val note1Env = (i / 30.0).coerceAtMost(1.0) * exp(-t * 36.0)
-            val note1 = sin(2.0 * PI * 1046.5 * t) * note1Env * 0.25
+            val note1 = sin(2.0 * PI * 1046.5 * t) * note1Env * 0.40
 
             val note2 = if (i >= split) {
                 val t2 = (i - split).toDouble() / SAMPLE_RATE
                 val attack2 = ((i - split) / 30.0).coerceAtMost(1.0)
                 val env2 = attack2 * exp(-t2 * 28.0)
-                (sin(2.0 * PI * 1318.5 * t2) * 0.8 + sin(2.0 * PI * 2637.0 * t2) * 0.2) * env2 * 0.28
+                (sin(2.0 * PI * 1318.5 * t2) * 0.8 + sin(2.0 * PI * 2637.0 * t2) * 0.2) * env2 * 0.45
             } else 0.0
 
             val mixed = note1 + note2
