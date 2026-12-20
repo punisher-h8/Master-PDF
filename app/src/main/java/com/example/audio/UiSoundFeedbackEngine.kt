@@ -141,11 +141,16 @@ class UiSoundFeedbackEngine(context: Context) {
                 .setBufferSizeInBytes(byteCount)
                 .build()
 
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
+            // A MODE_STATIC track reports STATE_NO_STATIC_DATA until its data is written, so the
+            // old "state != STATE_INITIALIZED" check before write() released every sound unplayed.
+            if (track.state == AudioTrack.STATE_UNINITIALIZED) {
                 return
             }
-            track.write(samples, 0, samples.size)
+            val written = track.write(samples, 0, samples.size)
+            if (written <= 0 || track.state != AudioTrack.STATE_INITIALIZED) {
+                Log.w(TAG, "Sound not ready (written=$written, state=${track.state})")
+                return
+            }
             track.play()
 
             // Wait until the whole sound has actually been played before stopping. A fixed
@@ -158,7 +163,7 @@ class UiSoundFeedbackEngine(context: Context) {
             }
             track.stop()
         } catch (t: Throwable) {
-            Log.d(TAG, "Sound playback skipped: ${t.message}")
+            Log.w(TAG, "Sound playback skipped: ${t.message}")
         } finally {
             runCatching { track?.release() }
         }
