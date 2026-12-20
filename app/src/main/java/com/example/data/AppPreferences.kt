@@ -50,7 +50,9 @@ data class AppearanceSettings(
     // AI assistant provider. ChatGPT requires the user's own OpenAI API key (stored only
     // on-device, never synced to the cloud profile); Gemini needs no key (Firebase-managed).
     val aiProvider: AiProvider = AiProvider.GEMINI,
-    val openAiApiKey: String = ""
+    val openAiApiKey: String = "",
+    // Optional personal Gemini API key (Google AI Studio). Local only, like the OpenAI key.
+    val geminiApiKey: String = ""
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -66,6 +68,7 @@ class AppPreferencesRepository(private val context: Context) {
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock_enabled")
         val AI_PROVIDER = stringPreferencesKey("ai_provider")
         val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
     }
 
     val settingsFlow: Flow<AppearanceSettings> = context.masterPdfDataStore.data.map { prefs ->
@@ -85,7 +88,8 @@ class AppPreferencesRepository(private val context: Context) {
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
             aiProvider = AiProvider.entries.firstOrNull { it.name == prefs[Keys.AI_PROVIDER] }
                 ?: AiProvider.GEMINI,
-            openAiApiKey = prefs[Keys.OPENAI_API_KEY] ?: ""
+            openAiApiKey = prefs[Keys.OPENAI_API_KEY] ?: "",
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: ""
         )
     }
 
@@ -129,6 +133,11 @@ class AppPreferencesRepository(private val context: Context) {
     /** Stored only in local on-device DataStore; never uploaded to the cloud profile. */
     suspend fun setOpenAiApiKey(key: String) {
         context.masterPdfDataStore.edit { it[Keys.OPENAI_API_KEY] = key.trim() }
+    }
+
+    /** Stored only in local on-device DataStore; never uploaded to the cloud profile. */
+    suspend fun setGeminiApiKey(key: String) {
+        context.masterPdfDataStore.edit { it[Keys.GEMINI_API_KEY] = key.trim() }
     }
 
     suspend fun applyCloudSettings(language: AppLanguage, themeMode: ThemeMode, palette: AppStylePalette) {

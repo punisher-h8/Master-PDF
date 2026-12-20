@@ -26,7 +26,7 @@ private class OpenAiModelUnavailableException(message: String) : Exception(messa
 private const val CONNECT_TIMEOUT_MS = 20_000
 private const val READ_TIMEOUT_MS = 60_000
 
-private const val SYSTEM_PROMPT =
+internal const val SYSTEM_PROMPT =
     "You are Master PDF AI, an accurate bilingual (Arabic & English) document assistant. " +
         "Analyze provided PDF page images or text carefully, answer clearly with clean formatting, " +
         "and respond in the language requested by the user."
@@ -45,7 +45,7 @@ class OpenAiMissingKeyException : Exception("OpenAI API key is not configured.")
  * AI assistant can switch providers. Uses plain HttpURLConnection + org.json (both part of the
  * Android platform) to avoid pulling in a new networking dependency for a single endpoint.
  */
-class OpenAiPdfService {
+open class OpenAiPdfService {
 
     fun encodeImagesForHistory(pages: List<Bitmap>): List<String> = pages.map { bitmapToBase64Jpeg(it) }
 
@@ -79,7 +79,7 @@ class OpenAiPdfService {
         return message?.takeIf { it.isNotBlank() } ?: "OpenAI request failed ($status)."
     }
 
-    private suspend fun streamChatCompletion(
+    protected open suspend fun streamChatCompletion(
         apiKey: String,
         turns: List<OpenAiTurn>,
         onChunk: (accumulatedText: String) -> Unit

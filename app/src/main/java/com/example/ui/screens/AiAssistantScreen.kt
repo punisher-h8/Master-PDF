@@ -105,6 +105,8 @@ fun AiAssistantScreen(
     openAiApiKey: String = "",
     onSelectAiProvider: (AiProvider) -> Unit = {},
     onSaveOpenAiKey: (String) -> Unit = {},
+    geminiApiKey: String = "",
+    onSaveGeminiKey: (String) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -501,6 +503,8 @@ fun AiAssistantScreen(
             currentApiKey = openAiApiKey,
             onSelectProvider = onSelectAiProvider,
             onSaveApiKey = onSaveOpenAiKey,
+            currentGeminiKey = geminiApiKey,
+            onSaveGeminiKey = onSaveGeminiKey,
             onDismiss = { showAiSettingsDialog = false }
         )
     }
@@ -513,9 +517,12 @@ private fun AiProviderSettingsDialog(
     currentApiKey: String,
     onSelectProvider: (AiProvider) -> Unit,
     onSaveApiKey: (String) -> Unit,
+    currentGeminiKey: String,
+    onSaveGeminiKey: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedProvider by remember(currentProvider) { mutableStateOf(currentProvider) }
+    var geminiKeyInput by remember(currentGeminiKey) { mutableStateOf(currentGeminiKey) }
     var keyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var showKey by remember { mutableStateOf(false) }
 
@@ -541,6 +548,32 @@ private fun AiProviderSettingsDialog(
                         onClick = { selectedProvider = AiProvider.CHATGPT },
                         label = { Text(strings.aiProviderChatGpt) },
                         modifier = Modifier.testTag("ai_provider_chatgpt_chip")
+                    )
+                }
+                if (selectedProvider == AiProvider.GEMINI) {
+                    OutlinedTextField(
+                        value = geminiKeyInput,
+                        onValueChange = { geminiKeyInput = it },
+                        label = { Text(strings.aiGeminiKeyLabel) },
+                        placeholder = { Text("AIza...") },
+                        singleLine = true,
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showKey = !showKey }) {
+                                Icon(
+                                    imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = null
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_gemini_key_input")
+                    )
+                    Text(
+                        text = strings.aiGeminiKeyHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (selectedProvider == AiProvider.CHATGPT) {
@@ -577,6 +610,8 @@ private fun AiProviderSettingsDialog(
                     onSelectProvider(selectedProvider)
                     if (selectedProvider == AiProvider.CHATGPT) {
                         onSaveApiKey(keyInput.trim())
+                    } else {
+                        onSaveGeminiKey(geminiKeyInput.trim())
                     }
                     onDismiss()
                 },

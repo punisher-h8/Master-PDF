@@ -395,6 +395,9 @@ fun FolioApp(
     val cloudProjectsState by viewModel.cloudProjectsState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(appearanceSettings.geminiApiKey) {
+        aiViewModel.geminiApiKey = appearanceSettings.geminiApiKey
+    }
     val studyUiState by studyViewModel.uiState.collectAsStateWithLifecycle()
 
     var pendingExportDoc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
@@ -1153,6 +1156,8 @@ fun FolioApp(
                                 openAiApiKey = appearanceSettings.openAiApiKey,
                                 onSelectAiProvider = viewModel::setAiProvider,
                                 onSaveOpenAiKey = viewModel::setOpenAiApiKey,
+                                geminiApiKey = appearanceSettings.geminiApiKey,
+                                onSaveGeminiKey = viewModel::setGeminiApiKey,
                                 onSaveMessageAsPdf = { title, body ->
                                     viewModel.createTextPdf(
                                         title = title,

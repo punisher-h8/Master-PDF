@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiChatMessage
+import com.example.ai.GeminiKeyPdfService
 import com.example.ai.GeminiPdfService
 import com.example.ai.OpenAiMissingKeyException
 import com.example.ai.OpenAiPdfService
@@ -48,8 +49,27 @@ data class AiAssistantUiState(
 class AiAssistantViewModel(
     private val appContext: Context,
     private val aiService: GeminiPdfService = GeminiPdfService(),
-    private val openAiService: OpenAiPdfService = OpenAiPdfService()
+    private val openAiService: OpenAiPdfService = OpenAiPdfService(),
+    private val geminiKeyService: GeminiKeyPdfService = GeminiKeyPdfService()
 ) : ViewModel() {
+
+    /**
+     * The user's own Gemini API key, if they added one. When set, Gemini requests go straight
+     * to Google with this key (the user's own quota) instead of the app's shared Firebase quota.
+     */
+    @Volatile
+    var geminiApiKey: String = ""
+        set(value) {
+            if (value != field) {
+                field = value
+                // Histories are kept per transport; start fresh when switching.
+                conversationHistory.clear()
+                geminiKeyHistory.clear()
+            }
+        }
+
+    private fun usesPersonalGeminiKey(provider: AiProvider): Boolean =
+        provider == AiProvider.GEMINI && geminiApiKey.isNotBlank()
 
     /** UI language for error messages; updated by every call that knows it. */
     @Volatile
@@ -62,6 +82,7 @@ class AiAssistantViewModel(
 
     private val conversationHistory = mutableListOf<Content>()
     private val openAiHistory = mutableListOf<OpenAiTurn>()
+    private val geminiKeyHistory = mutableListOf<OpenAiTurn>()
     private var cachedDocId: Long? = null
     private var cachedPageBitmaps: List<Bitmap> = emptyList()
     private var activeJob: Job? = null
@@ -73,6 +94,7 @@ class AiAssistantViewModel(
         clearCachedPages()
         conversationHistory.clear()
         openAiHistory.clear()
+        geminiKeyHistory.clear()
         _uiState.update {
             it.copy(
                 selectedDocument = document,
@@ -87,6 +109,7 @@ class AiAssistantViewModel(
         activeJob?.cancel()
         conversationHistory.clear()
         openAiHistory.clear()
+        geminiKeyHistory.clear()
         _uiState.update {
             it.copy(
                 messages = emptyList(),
@@ -160,9 +183,11 @@ class AiAssistantViewModel(
         activeJob = viewModelScope.launch {
             try {
                 val doc = _uiState.value.selectedDocument
-                val historyIsEmpty = when (provider) {
-                    AiProvider.GEMINI -> conversationHistory.isEmpty()
-                    AiProvider.CHATGPT -> openAiHistory.isEmpty()
+                val personalGemini = usesPersonalGeminiKey(provider)
+                val historyIsEmpty = when {
+                    personalGemini -> geminiKeyHistory.isEmpty()
+                    provider == AiProvider.GEMINI -> conversationHistory.isEmpty()
+                    else -> openAiHistory.isEmpty()
                 }
                 val attachPages = if (doc != null && historyIsEmpty) {
                     ensurePagesLoaded(doc)
@@ -195,15 +220,23 @@ class AiAssistantViewModel(
                     }
                 }
 
-                val reply = when (provider) {
-                    AiProvider.GEMINI -> aiService.streamPdfPrompt(
+                val reply = when {
+                    personalGemini -> geminiKeyService.streamPdfPrompt(
+                        apiKey = geminiApiKey,
+                        documentTitle = docTitle,
+                        pages = attachPages,
+                        userPrompt = modelPrompt,
+                        priorHistory = geminiKeyHistory.toList(),
+                        onFirstAndNextChunk = onChunk
+                    )
+                    provider == AiProvider.GEMINI -> aiService.streamPdfPrompt(
                         documentTitle = docTitle,
                         pages = attachPages,
                         userPrompt = modelPrompt,
                         priorHistory = conversationHistory.toList(),
                         onFirstAndNextChunk = onChunk
                     )
-                    AiProvider.CHATGPT -> openAiService.streamPdfPrompt(
+                    else -> openAiService.streamPdfPrompt(
                         apiKey = openAiApiKey,
                         documentTitle = docTitle,
                         pages = attachPages,
@@ -214,8 +247,17 @@ class AiAssistantViewModel(
                 }
 
                 if (reply.isNotBlank()) {
-                    when (provider) {
-                        AiProvider.GEMINI -> {
+                    when {
+                        personalGemini -> {
+                            val images = if (attachPages.isNotEmpty()) {
+                                geminiKeyService.encodeImagesForHistory(attachPages)
+                            } else {
+                                emptyList()
+                            }
+                            geminiKeyHistory.add(OpenAiTurn(role = "user", text = modelPrompt, imagesBase64Jpeg = images))
+                            geminiKeyHistory.add(OpenAiTurn(role = "assistant", text = reply))
+                        }
+                        provider == AiProvider.GEMINI -> {
                             conversationHistory.add(
                                 content("user") {
                                     if (attachPages.isNotEmpty()) {
@@ -227,7 +269,7 @@ class AiAssistantViewModel(
                             )
                             conversationHistory.add(content("model") { text(reply) })
                         }
-                        AiProvider.CHATGPT -> {
+                        else -> {
                             val images = if (attachPages.isNotEmpty()) {
                                 openAiService.encodeImagesForHistory(attachPages)
                             } else {
@@ -299,14 +341,21 @@ class AiAssistantViewModel(
                     _uiState.update { it.copy(draftState = AiGenerationState.Streaming(accumulated)) }
                     onDraftUpdated(accumulated)
                 }
-                val result = when (provider) {
-                    AiProvider.GEMINI -> aiService.streamDocumentDraft(
+                val result = when {
+                    usesPersonalGeminiKey(provider) -> geminiKeyService.streamDocumentDraft(
+                        apiKey = geminiApiKey,
                         topicPrompt = trimmed,
                         existingBody = existingBody,
                         language = language,
                         onChunk = onChunk
                     )
-                    AiProvider.CHATGPT -> openAiService.streamDocumentDraft(
+                    provider == AiProvider.GEMINI -> aiService.streamDocumentDraft(
+                        topicPrompt = trimmed,
+                        existingBody = existingBody,
+                        language = language,
+                        onChunk = onChunk
+                    )
+                    else -> openAiService.streamDocumentDraft(
                         apiKey = openAiApiKey,
                         topicPrompt = trimmed,
                         existingBody = existingBody,

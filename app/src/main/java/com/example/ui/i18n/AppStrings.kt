@@ -241,6 +241,8 @@ sealed interface AppStrings {
     val aiProviderChatGpt: String
     val aiOpenAiKeyLabel: String
     val aiOpenAiKeyHint: String
+    val aiGeminiKeyLabel: String
+    val aiGeminiKeyHint: String
     val aiInputPlaceholder: String
     val aiSend: String
     val aiThinking: String
@@ -791,6 +793,8 @@ object EnglishStrings : AppStrings {
     override val aiProviderChatGpt = "ChatGPT"
     override val aiOpenAiKeyLabel = "OpenAI API Key"
     override val aiOpenAiKeyHint = "Stored only on this device and sent directly to OpenAI. Get a key at platform.openai.com."
+    override val aiGeminiKeyLabel = "Your Gemini API key (optional)"
+    override val aiGeminiKeyHint = "Leave empty to use the free shared quota. Add your own key from aistudio.google.com for your own, higher limits. Stored only on this device and sent directly to Google."
     override val aiInputPlaceholder = "Ask Gemini anything about this PDF…"
     override val aiSend = "Send"
     override val aiThinking = "Gemini is analyzing your PDF…"
@@ -1161,6 +1165,8 @@ object ArabicStrings : AppStrings {
     override val aiProviderChatGpt = "ChatGPT"
     override val aiOpenAiKeyLabel = "مفتاح OpenAI API"
     override val aiOpenAiKeyHint = "يُحفظ على جهازك فقط ويُرسل مباشرة إلى OpenAI. احصل على مفتاح من platform.openai.com."
+    override val aiGeminiKeyLabel = "مفتاح Gemini API الخاص بك (اختياري)"
+    override val aiGeminiKeyHint = "اتركه فارغًا لاستخدام الحصة المجانية المشتركة. أضف مفتاحك من aistudio.google.com لتحصل على حصتك الخاصة الأكبر. يُحفظ على جهازك فقط ويُرسل مباشرة إلى Google."
     override val aiInputPlaceholder = "اسأل Gemini أي سؤال حول هذا الملف…"
     override val aiSend = "إرسال"
     override val aiThinking = "جارٍ تحليل المستند عبر Gemini…"

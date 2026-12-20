@@ -322,6 +322,12 @@ class FolioViewModel(
         }
     }
 
+    fun setGeminiApiKey(key: String) {
+        viewModelScope.launch {
+            preferencesRepository.setGeminiApiKey(key)
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
     }
