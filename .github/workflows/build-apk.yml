@@ -104,4 +104,4 @@ jobs:
         with:
           name: Master-PDF-APK
           path: dist/
-          retention-days: 30
+          retention-days: 3
