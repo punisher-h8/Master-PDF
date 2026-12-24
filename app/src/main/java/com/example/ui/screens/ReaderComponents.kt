@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,6 +129,9 @@ fun PageInkOverlay(
     modifier: Modifier = Modifier
 ) {
     var activePoints by remember { mutableStateOf<List<NormalizedPoint>>(emptyList()) }
+    // The gesture handler lives through recompositions. Calling the callback it started with would
+    // add each stroke to the strokes of that time and so drop the ones drawn since.
+    val currentOnStrokeCompleted by rememberUpdatedState(onStrokeCompleted)
 
     val drawModifier = if (isDrawingEnabled) {
         modifier.pointerInput(activeTool) {
@@ -159,7 +163,7 @@ fun PageInkOverlay(
                 },
                 onDragEnd = {
                     if (activePoints.isNotEmpty()) {
-                        onStrokeCompleted(
+                        currentOnStrokeCompleted(
                             InkStroke(
                                 points = activePoints,
                                 colorArgb = activeTool.color.toArgb(),
