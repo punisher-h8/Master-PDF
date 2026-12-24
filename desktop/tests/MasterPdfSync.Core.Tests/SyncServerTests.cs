@@ -23,7 +23,7 @@ public sealed class SyncServerTests : IAsyncLifetime
         _certificates = new CertificateStore(_temp.Paths);
         var devices = new DeviceStore(_temp.Paths);
         _pairing = new PairingService(devices, TimeProvider.System);
-        _services = new SyncServices(devices, _pairing, new FileStore(_temp.Paths, new FileRegistry(_temp.Paths)), "TEST-PC");
+        _services = new SyncServices(devices, _pairing, new FileStore(_temp.Paths, new FileRegistry(_temp.Paths), devices.IsPaired), "TEST-PC");
         _server = new SyncServer(_services, _certificates, IPAddress.Loopback);
     }
 

@@ -98,10 +98,14 @@ public sealed class StateRecoveryTests : IDisposable
         Assert.Equal(["from phone.pdf", "other.PDF"], registry.All().Select(e => e.RelativePath).Order());
         Assert.All(registry.All(), e => Assert.Equal("unknown", e.Origin));
 
-        var files = new FileStore(Paths, registry);
+        var files = new FileStore(Paths, registry, _ => true);
         Assert.Empty(files.ListPcFiles());
         File.WriteAllText(Path.Combine(Paths.FilesDir, "new.pdf"), "e");
         Assert.Equal("new.pdf", Assert.Single(files.ListPcFiles()).RelativePath);
+        // Renaming one does not make it a PC file either.
+        File.Move(Path.Combine(Paths.FilesDir, "from phone.pdf"), Path.Combine(Paths.FilesDir, "renamed.pdf"));
+        Assert.Equal("new.pdf", Assert.Single(files.ListPcFiles()).RelativePath);
+        Assert.Equal("unknown", registry.All().Single(e => e.RelativePath == "renamed.pdf").Origin);
     }
 
     [Fact]

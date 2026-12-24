@@ -29,6 +29,11 @@ public class DeviceStore
         lock (_gate) return _devices.ToArray();
     }
 
+    public bool IsPaired(string deviceId)
+    {
+        lock (_gate) return _devices.Exists(d => d.DeviceId == deviceId);
+    }
+
     public PairedDevice? FindByToken(string token)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(token));

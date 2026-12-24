@@ -31,7 +31,7 @@ public sealed class SyncApiTests : IAsyncLifetime
     {
         _devices = new DeviceStore(_temp.Paths);
         _pairing = new PairingService(_devices, TimeProvider.System);
-        var files = new FileStore(_temp.Paths, new FileRegistry(_temp.Paths));
+        var files = new FileStore(_temp.Paths, new FileRegistry(_temp.Paths), _devices.IsPaired);
         _services = new SyncServices(_devices, _pairing, files, "TEST-PC");
     }
 

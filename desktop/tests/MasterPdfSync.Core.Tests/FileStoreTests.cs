@@ -14,6 +14,7 @@ public sealed class FileStoreTests : IDisposable
     private readonly TempState _temp = new();
     private readonly FileStore _store;
     private readonly List<(string DeviceId, string Path)> _received = [];
+    private readonly HashSet<string> _paired = ["phone-a", "phone-b"];
 
     public FileStoreTests()
     {
@@ -25,15 +26,15 @@ public sealed class FileStoreTests : IDisposable
 
     private SyncPaths Paths => _temp.Paths;
 
-    private FileStore NewStore() => new(Paths, new FileRegistry(Paths));
+    private FileStore NewStore() => new(Paths, new FileRegistry(Paths), _paired.Contains);
 
     private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
 
     private static string Sha(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
 
     private Task<ReceiveResult> Send(string content, string key = "item-1", string title = Title,
-        ItemKind kind = ItemKind.Pdf) =>
-        _store.ReceiveAsync("phone-a", kind, key, title, Sha(Bytes(content)),
+        ItemKind kind = ItemKind.Pdf, string device = "phone-a") =>
+        _store.ReceiveAsync(device, kind, key, title, Sha(Bytes(content)),
             new MemoryStream(Bytes(content)), content.Length, CancellationToken.None);
 
     private string InFiles(string name) => Path.Combine(Paths.FilesDir, name);
@@ -117,7 +118,8 @@ public sealed class FileStoreTests : IDisposable
 
         Assert.Equal("two", File.ReadAllText(InFiles(Name)));
         Assert.Equal("edited on the pc", File.ReadAllText(InFiles(PcCopyName)));
-        Assert.Equal(PcCopyName, Assert.Single(_store.ListPcFiles()).RelativePath);
+        Assert.Empty(_store.ListPcFiles()); // It came from a phone, so no phone is offered it.
+        Assert.Equal(("phone-a", null), (EntryAt(PcCopyName).Origin, EntryAt(PcCopyName).OwnerItemKey));
     }
 
     [Fact]
@@ -221,6 +223,7 @@ public sealed class FileStoreTests : IDisposable
 
         Assert.Equal("one", File.ReadAllText(InFiles("x (نسخة الكمبيوتر).pdf")));
         Assert.Equal("two", File.ReadAllText(InFiles("x.pdf")));
+        Assert.Empty(_store.ListPcFiles());
         // From here on the file is one the app wrote, so it is replaced in place.
         Assert.Equal(ReceiveResult.Saved, await Send("three", title: "x"));
         Assert.Equal(2, FileNames(Paths.FilesDir).Length);
@@ -378,6 +381,269 @@ public sealed class FileStoreTests : IDisposable
         Assert.Equal(ReceiveResult.Saved, await Send("one", title: "a (2)"));
 
         Assert.Equal("item-1", Assert.Single(new FileRegistry(Paths).All()).OwnerItemKey);
+    }
+
+    private void Rename(string from, string to) => File.Move(InFiles(from), InFiles(to));
+
+    [Fact]
+    public async Task ListPcFiles_PhoneFileRenamedOnThePc_StaysAPhoneFile()
+    {
+        await Send("one", title: "a");
+        await Send("two", title: "b", device: "phone-b");
+        Rename("a.pdf", "mine a.pdf");
+        Rename("b.pdf", "mine b.pdf");
+        WritePcFile("new.pdf", "new");
+
+        Assert.Equal("new.pdf", Assert.Single(_store.ListPcFiles()).RelativePath);
+        Assert.Equal("new.pdf", Assert.Single(NewStore().ListPcFiles()).RelativePath);
+
+        var moved = EntryAt("mine a.pdf");
+        Assert.Equal(("phone-a", null, null), (moved.Origin, moved.OwnerItemKey, moved.FormerItemKey));
+        Assert.Equal("phone-b", EntryAt("mine b.pdf").Origin);
+        Assert.Equal(3, new FileRegistry(Paths).All().Count);
+        // The next version goes under the document's own name.
+        Assert.Equal(ReceiveResult.Saved, await Send("one, edited", title: "a"));
+        Assert.Equal("one", File.ReadAllText(InFiles("mine a.pdf")));
+        Assert.Equal("one, edited", File.ReadAllText(InFiles("a.pdf")));
+    }
+
+    [Fact]
+    public async Task ListPcFiles_WhileThePhoneFileWasMovedAway_StillKnowsItWhenItReturns()
+    {
+        await Send("one", title: "a");
+        var outside = Path.Combine(Paths.StateDir, "outside.pdf");
+        File.Move(InFiles("a.pdf"), outside);
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Empty(NewStore().ListPcFiles());
+        Assert.Empty(new FileRegistry(Paths).All());
+
+        File.Move(outside, InFiles("back.pdf"));
+
+        Assert.Empty(NewStore().ListPcFiles());
+        Assert.Equal("phone-a", EntryAt("back.pdf").Origin);
+        Assert.Null(EntryAt("back.pdf").OwnerItemKey);
+    }
+
+    [Fact]
+    public async Task ListPcFiles_WholeFolderAwayForAWhile_ForgetsNothing()
+    {
+        await Send("one", title: "a");
+        var outside = Path.Combine(Paths.StateDir, "outside");
+        Directory.Move(Paths.FilesDir, outside);
+        Assert.Empty(_store.ListPcFiles());
+        Directory.Delete(Paths.FilesDir);
+        Assert.Empty(_store.ListPcFiles());
+        Directory.Delete(Paths.FilesDir);
+        Directory.Move(outside, Paths.FilesDir);
+
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal("item-1", EntryAt("a.pdf").OwnerItemKey);
+    }
+
+    [Fact]
+    public async Task ListPcFiles_PhoneFileBackUnderItsOwnName_IsStillTheItems()
+    {
+        await Send("one", title: "a");
+        var outside = Path.Combine(Paths.StateDir, "outside.pdf");
+        File.Move(InFiles("a.pdf"), outside);
+        _store.ListPcFiles();
+        File.Move(outside, InFiles("a.pdf"));
+
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal(ReceiveResult.Saved, await Send("two", title: "a"));
+
+        Assert.Equal(["a.pdf"], FileNames(Paths.FilesDir));
+    }
+
+    [Fact]
+    public async Task Receive_NewVersionBeforeTheRenameWasSeen_KeepsTheRenamedFileAPhoneFile()
+    {
+        await Send("one", title: "a");
+        Rename("a.pdf", "mine.pdf");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("two", title: "a"));
+
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal(["a.pdf", "mine.pdf"], FileNames(Paths.FilesDir));
+        Assert.Equal(("phone-a", null), (EntryAt("mine.pdf").Origin, EntryAt("mine.pdf").OwnerItemKey));
+    }
+
+    [Fact]
+    public async Task Receive_NewVersionWhileTheOldFileIsAway_StillKnowsTheOldOne()
+    {
+        await Send("one", title: "a");
+        var outside = Path.Combine(Paths.StateDir, "outside.pdf");
+        File.Move(InFiles("a.pdf"), outside);
+        await Send("two", title: "a");
+        File.Move(outside, InFiles("old.pdf"));
+
+        Assert.Empty(_store.ListPcFiles());
+    }
+
+    [Fact]
+    public async Task ListPcFiles_PhoneFileMovedOverAPcFile_IsNotOffered()
+    {
+        await Send("one", title: "a");
+        WritePcFile("mine.pdf", "mine");
+        Assert.Single(_store.ListPcFiles());
+
+        File.Move(InFiles("a.pdf"), InFiles("mine.pdf"), overwrite: true);
+
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal("phone-a", Assert.Single(new FileRegistry(Paths).All()).Origin);
+    }
+
+    [Fact]
+    public async Task ListPcFiles_RenamedPhoneFileThatIsLocked_IsNotOfferedLater()
+    {
+        await Send("one", title: "a");
+        Rename("a.pdf", "mine.pdf");
+        using (new FileStream(InFiles("mine.pdf"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Empty(_store.ListPcFiles());
+
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal("phone-a", EntryAt("mine.pdf").Origin);
+    }
+
+    [Fact]
+    public void ListPcFiles_RemembersVanishedFiles_OnlyForSoLongAndSoMany()
+    {
+        RegistryEntry Gone(int n, DateTime vanished) => new($"id{n}", $"{n}.pdf", "phone-a", $"item-{n}",
+            Sha(Bytes($"content {n}")), $"content {n}".Length, DateTime.UtcNow, VanishedUtc: vanished);
+        var now = DateTime.UtcNow;
+        Directory.CreateDirectory(Paths.StateDir);
+        FileRegistry.Write(Path.Combine(Paths.StateDir, "registry.json"),
+        [
+            Gone(0, now.AddDays(-91)),
+            Gone(1, now.AddDays(-89)),
+            .. Enumerable.Range(2, FileRegistry.MaxVanished - 1).Select(n => Gone(n, now)),
+        ]);
+        WritePcFile("expired.pdf", "content 0");
+        WritePcFile("known.pdf", "content 1");
+
+        var listed = NewStore().ListPcFiles();
+
+        Assert.Equal("expired.pdf", Assert.Single(listed).RelativePath);
+
+        var registry = new FileRegistry(Paths);
+        registry.ReplaceAll([], Enumerable.Range(0, FileRegistry.MaxVanished + 1).Select(n => Gone(n, now.AddSeconds(n))));
+        Assert.Equal(FileRegistry.MaxVanished, registry.Vanished().Count);
+        Assert.DoesNotContain(registry.Vanished(), e => e.FileId == "id0"); // The oldest goes first.
+    }
+
+    [Fact]
+    public async Task Receive_PcEditedFilesOfTwoPhones_AreOfferedToNeither()
+    {
+        await Send("one", title: "a");
+        await Send("two", title: "b", device: "phone-b");
+        await Send("pixels", title: "scan.jpg", kind: ItemKind.Image);
+        File.WriteAllText(InFiles("a.pdf"), "a edited on the pc");
+        File.WriteAllText(InFiles("b.pdf"), "b edited on the pc");
+        File.WriteAllText(InFiles("Images/scan.jpg"), "drawn on");
+
+        await Send("one, new", title: "a");
+        await Send("two, new", title: "b", device: "phone-b");
+        await Send("pixels, new", title: "scan.jpg", kind: ItemKind.Image);
+
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal("phone-a", EntryAt("a (نسخة الكمبيوتر).pdf").Origin);
+        Assert.Equal("phone-b", EntryAt("b (نسخة الكمبيوتر).pdf").Origin);
+        // The copy keeps its origin when it is renamed too.
+        Rename("a (نسخة الكمبيوتر).pdf", "final.pdf");
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal("a edited on the pc", File.ReadAllText(InFiles("final.pdf")));
+    }
+
+    [Fact]
+    public async Task Receive_AfterPairingAgain_TakesOverTheFilesOfTheOldPairing()
+    {
+        WritePcFile("X.pdf", "mine");
+        await Send("one", key: "1", title: "X", device: "phone-old"); // "X (2).pdf"
+        await Send("two", key: "2", title: "Y", device: "phone-old");
+        await Send("pixels", key: "3", title: "scan.jpg", kind: ItemKind.Image, device: "phone-old");
+        var files = FileNames(Paths.FilesDir);
+        _received.Clear();
+
+        Assert.Equal(ReceiveResult.Unchanged, await Send("one", key: "1", title: "X"));
+        Assert.Equal(ReceiveResult.Unchanged, await Send("two", key: "2", title: "Y"));
+        Assert.Equal(ReceiveResult.Unchanged, await Send("pixels", key: "3", title: "scan.jpg", kind: ItemKind.Image));
+
+        Assert.Equal(files, FileNames(Paths.FilesDir));
+        Assert.Empty(_received);
+        Assert.Equal(("phone-a", "1", "X"),
+            (EntryAt("X (2).pdf").Origin, EntryAt("X (2).pdf").OwnerItemKey, EntryAt("X (2).pdf").Title));
+        // From here on they are this pairing's files.
+        Assert.Equal(ReceiveResult.Saved, await Send("one, new", key: "1", title: "X"));
+        Assert.Equal(files, FileNames(Paths.FilesDir));
+        Assert.Equal("mine", File.ReadAllText(InFiles("X.pdf")));
+    }
+
+    [Fact]
+    public async Task Receive_TwoOldFilesWithTheSameNameAndContent_AreTakenOverOneEach()
+    {
+        await Send("one", key: "1", title: "X", device: "phone-old");
+        await Send("one", key: "2", title: "X", device: "phone-old");
+
+        Assert.Equal(ReceiveResult.Unchanged, await Send("one", key: "1", title: "X"));
+        Assert.Equal(ReceiveResult.Unchanged, await Send("one", key: "2", title: "X"));
+        Assert.Equal(ReceiveResult.Saved, await Send("one", key: "3", title: "X"));
+
+        Assert.Equal(["X (2).pdf", "X (3).pdf", "X.pdf"], FileNames(Paths.FilesDir));
+        Assert.Equal("1", EntryAt("X.pdf").OwnerItemKey);
+        Assert.Equal("2", EntryAt("X (2).pdf").OwnerItemKey);
+    }
+
+    [Fact]
+    public async Task Receive_IdenticalFileOfAPhoneStillPaired_IsNeverTakenOver()
+    {
+        await Send("one", title: "X", device: "phone-b");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("one", title: "X"));
+
+        Assert.Equal("phone-b", EntryAt("X.pdf").Origin);
+        Assert.Equal("phone-a", EntryAt("X (2).pdf").Origin);
+    }
+
+    [Theory]
+    [InlineData("unknown")] // It may be a paired phone's: the registry was lost.
+    [InlineData("pc")]
+    public async Task Receive_IdenticalFileOfNoPhone_IsNotTakenOver(string origin)
+    {
+        WritePcFile("X.pdf", "one");
+        var file = new FileInfo(InFiles("X.pdf"));
+        new FileRegistry(Paths).Put(new RegistryEntry("id", "X.pdf", origin, null, Sha(Bytes("one")), file.Length,
+            file.LastWriteTimeUtc));
+        var data = Bytes("one");
+
+        Assert.Equal(ReceiveResult.Saved, await NewStore().ReceiveAsync("phone-a", ItemKind.Pdf, "1", "X", Sha(data),
+            new MemoryStream(data), data.Length, CancellationToken.None));
+
+        Assert.Equal(origin, EntryAt("X.pdf").Origin);
+    }
+
+    [Fact]
+    public async Task Receive_OldPairingsFileEditedOnThePc_IsNotTakenOver()
+    {
+        await Send("one", title: "X", device: "phone-old");
+        File.WriteAllText(InFiles("X.pdf"), "edited on the pc");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("one", title: "X"));
+
+        Assert.Equal("edited on the pc", File.ReadAllText(InFiles("X.pdf")));
+        Assert.Equal("phone-old", EntryAt("X.pdf").Origin);
+        Assert.Equal("phone-a", EntryAt("X (2).pdf").Origin);
+        Assert.Empty(_store.ListPcFiles());
+    }
+
+    [Fact]
+    public async Task Receive_OldFileWithAnotherName_IsNotTakenOver()
+    {
+        await Send("one", title: "X (draft)", device: "phone-old");
+        await Send("one", title: "X (1)", device: "phone-old");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("one", title: "X"));
+
+        Assert.Equal(3, FileNames(Paths.FilesDir).Length);
     }
 
     [Fact]

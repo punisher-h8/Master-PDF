@@ -6,7 +6,7 @@ namespace MasterPdfSync.Core;
 /// <summary>Sets damaged state files aside, so the app can start fresh instead of failing.</summary>
 public static class StateRecovery
 {
-    private const string UnknownOrigin = "unknown"; // Never "pc": such a file is not offered to phones.
+    internal const string UnknownOrigin = "unknown"; // Never "pc": such a file is not offered to phones.
 
     /// <summary>
     /// Call before the stores are opened. Returns the names of the state files that were damaged. A file that
@@ -81,8 +81,8 @@ public static class StateRecovery
         var folder = new DirectoryInfo(paths.FilesDir);
         if (!folder.Exists) return [];
         return folder.EnumerateFiles("*.pdf")
-            .Select(f => new RegistryEntry(Guid.NewGuid().ToString("N"), f.Name, UnknownOrigin, null, "",
-                f.Length, f.LastWriteTimeUtc))
+            .Select(f => new RegistryEntry(Guid.NewGuid().ToString("N"), f.Name, UnknownOrigin, null,
+                FileStore.TryHash(f.FullName) ?? "", f.Length, f.LastWriteTimeUtc))
             .ToList();
     }
 

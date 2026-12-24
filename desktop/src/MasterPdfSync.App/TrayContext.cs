@@ -48,7 +48,7 @@ internal sealed class TrayContext : ApplicationContext
         _certificates.LoadOrCreate();
         _devices = new DeviceStore(paths);
         _pairing = new PairingService(_devices, TimeProvider.System);
-        _files = new FileStore(paths, new FileRegistry(paths));
+        _files = new FileStore(paths, new FileRegistry(paths), _devices.IsPaired);
         _server = new SyncServer(new SyncServices(_devices, _pairing, _files, Environment.MachineName), _certificates);
         _knownDevices = DeviceIds(_devices.All());
 

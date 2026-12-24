@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 
 namespace MasterPdfSync.Core;
 
@@ -7,7 +8,7 @@ public enum ItemKind { Pdf, Image }
 public enum ReceiveResult { Saved, Unchanged, HashMismatch, TooLarge, Busy }
 
 /// <summary>Writes the files phones send and lists the files the PC offers. Safe to use from several threads.</summary>
-public class FileStore
+public partial class FileStore
 {
     internal const long MaxBytes = 500L * 1024 * 1024;
     private const string PcOrigin = "pc";
@@ -16,15 +17,18 @@ public class FileStore
 
     private readonly SyncPaths _paths;
     private readonly FileRegistry _registry;
+    private readonly Func<string, bool> _isPaired;
 
     // Held while the folder and the registry are changed or compared, so two uploads cannot pick the same
     // name and a listing never sees a phone file before it is registered.
     private readonly Lock _gate = new();
 
-    public FileStore(SyncPaths paths, FileRegistry registry)
+    /// <param name="isPaired">Whether the phone with this deviceId is still paired.</param>
+    public FileStore(SyncPaths paths, FileRegistry registry, Func<string, bool> isPaired)
     {
         _paths = paths;
         _registry = registry;
+        _isPaired = isPaired;
         DeleteLeftovers(_paths.FilesDir);
         DeleteLeftovers(_paths.ImagesDir);
     }
@@ -63,20 +67,28 @@ public class FileStore
     {
         lock (_gate)
         {
+            Directory.CreateDirectory(_paths.FilesDir);
+            FollowPhoneFiles();
             // Entries whose file is gone are dropped, whoever they came from.
             var kept = _registry.All().Where(e => File.Exists(FullPath(e.RelativePath))).ToList();
             var listed = new List<RegistryEntry>();
-            Directory.CreateDirectory(_paths.FilesDir);
             foreach (var file in new DirectoryInfo(_paths.FilesDir).EnumerateFiles("*.pdf"))
             {
                 var index = kept.FindIndex(e => e.RelativePath.Equals(file.Name, StringComparison.OrdinalIgnoreCase));
                 var entry = index < 0 ? null : kept[index];
-                if (entry is not null && entry.Origin != PcOrigin) continue;
+                if (entry is not null && entry.Origin != PcOrigin)
+                {
+                    // One that could not be read when the lost registry was replaced.
+                    if (entry.Sha256.Length == 0) kept[index] = entry with { Sha256 = TryHash(file.FullName) ?? "" };
+                    continue;
+                }
 
                 if (entry is null || !Matches(file, entry))
                 {
                     // A file that cannot be read yet (still being copied, say) is left for the next listing.
                     if (TryHash(file.FullName) is not { } sha) continue;
+                    // A renamed phone file that could not be read a moment ago.
+                    if (_registry.Vanished().Any(e => e.Sha256 == sha)) continue;
                     entry = new RegistryEntry(entry?.FileId ?? NewId(), file.Name, PcOrigin, null, sha,
                         file.Length, file.LastWriteTimeUtc);
                     if (index < 0) kept.Add(entry);
@@ -84,7 +96,7 @@ public class FileStore
                 }
                 listed.Add(entry);
             }
-            _registry.ReplaceAll(kept);
+            _registry.ReplaceAll(kept, _registry.Vanished());
             return listed;
         }
     }
@@ -103,6 +115,44 @@ public class FileStore
         {
             return null;
         }
+    }
+
+    // Lets phone files that the user renamed or moved within the folder stay phone files, told by their content.
+    // One that is gone is remembered, as it may still come back. The caller holds the gate.
+    private void FollowPhoneFiles()
+    {
+        var entries = _registry.All().ToList();
+        var gone = entries.Where(e => e.Origin != PcOrigin && KindOf(e) == ItemKind.Pdf && e.Sha256.Length > 0
+            && !File.Exists(FullPath(e.RelativePath))).ToList();
+        var vanished = _registry.Vanished().Concat(gone.Select(e => e with { VanishedUtc = DateTime.UtcNow })).ToList();
+        if (vanished.Count == 0) return;
+
+        entries.RemoveAll(gone.Contains);
+        foreach (var file in new DirectoryInfo(_paths.FilesDir).EnumerateFiles("*.pdf"))
+        {
+            // Unregistered, or put in the place of a PC file.
+            var index = entries.FindIndex(e => IsAt(e, file.Name));
+            if (index >= 0 && (entries[index].Origin != PcOrigin || Matches(file, entries[index]))) continue;
+            if (!vanished.Exists(e => e.Size == file.Length) || TryHash(file.FullName) is not { } sha) continue;
+            var same = vanished.Where(e => e.Sha256 == sha).ToList();
+            if ((same.Find(e => IsAt(e, file.Name)) ?? same.FirstOrDefault()) is not { } back) continue;
+
+            vanished.Remove(back);
+            // Under its old name it is still the item's, unless that has another file by now. Under a new name
+            // it is nobody's, so that the item's next version is written under the item's own name.
+            var stillOwned = IsAt(back, file.Name) && !entries.Exists(e => e.Origin == back.Origin
+                && e.OwnerItemKey == back.OwnerItemKey && KindOf(e) == ItemKind.Pdf);
+            var found = back with
+            {
+                RelativePath = file.Name,
+                OwnerItemKey = stillOwned ? back.OwnerItemKey : null,
+                FormerItemKey = IsAt(back, file.Name) ? back.FormerItemKey : null,
+                VanishedUtc = null,
+            };
+            if (index < 0) entries.Add(found);
+            else entries[index] = found;
+        }
+        _registry.ReplaceAll(entries, vanished);
     }
 
     // Returns null once the body is larger than the limit.
@@ -129,6 +179,7 @@ public class FileStore
     private (ReceiveResult, string relativePath) Commit(string temp, string sha, string deviceId, ItemKind kind,
         string itemKey, string title)
     {
+        FollowPhoneFiles();
         var owned = _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.OwnerItemKey == itemKey
             && KindOf(e) == kind);
         // A new title that gives another file name: the old file stays as it is and this one gets its own.
@@ -138,11 +189,15 @@ public class FileStore
         RegistryEntry[] detached = renamed
             ? [owned! with { OwnerItemKey = null, FormerItemKey = itemKey }] : [];
 
-        if (entry is null && FindDetached(deviceId, kind, itemKey, title, sha) is { } former)
+        if (entry is null && (FindDetached(deviceId, kind, itemKey, title, sha)
+            ?? (owned is null ? FindLeftBehind(deviceId, kind, title, sha) : null)) is { } former)
         {
             // Its stamp is kept: whatever protected the file before still does.
             _registry.Put([.. detached,
-                former with { OwnerItemKey = itemKey, Title = title, FormerItemKey = null }]);
+                former with
+                {
+                    Origin = deviceId, OwnerItemKey = itemKey, Sha256 = sha, Title = title, FormerItemKey = null,
+                }]);
             return (ReceiveResult.Unchanged, former.RelativePath);
         }
 
@@ -153,15 +208,24 @@ public class FileStore
         var target = FullPath(relativePath);
 
         var result = adopted ? ReceiveResult.Unchanged : ReceiveResult.Saved;
+        RegistryEntry[] pcCopy = [];
         try
         {
             var onDisk = new FileInfo(target);
             var overwrite = false; // Only our own file, untouched since we wrote it, may be replaced.
             if (entry is not null && onDisk.Exists)
             {
-                if (HashFile(target) == sha) result = ReceiveResult.Unchanged;
+                var present = HashFile(target);
+                if (present == sha) result = ReceiveResult.Unchanged;
                 else if (Matches(onDisk, entry)) overwrite = true;
-                else File.Move(target, FreePcCopyPath(target));
+                else
+                {
+                    // Still a phone's document, so it is registered as one and not offered to phones.
+                    var copy = FreePcCopyPath(target);
+                    File.Move(target, copy);
+                    pcCopy = [new RegistryEntry(NewId(), Path.GetRelativePath(_paths.FilesDir, copy), deviceId, null,
+                        present, onDisk.Length, onDisk.LastWriteTimeUtc)];
+                }
             }
             if (result == ReceiveResult.Saved)
             {
@@ -172,6 +236,7 @@ public class FileStore
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Windows reports a file held open by another program as either of these.
+            if (pcCopy.Length > 0) _registry.Put(pcCopy);
             return (ReceiveResult.Busy, relativePath);
         }
 
@@ -183,7 +248,7 @@ public class FileStore
         var saved = new RegistryEntry(entry?.FileId ?? NewId(), relativePath, deviceId, itemKey, sha,
             written.Length, unproven ? DateTime.MinValue : written.LastWriteTimeUtc, title);
         _registry.Put([.. detached.Where(d => !d.RelativePath.Equals(relativePath, StringComparison.OrdinalIgnoreCase)),
-            saved]);
+            .. pcCopy, saved]);
         return (result, relativePath);
     }
 
@@ -191,6 +256,37 @@ public class FileStore
     private RegistryEntry? FindDetached(string deviceId, ItemKind kind, string itemKey, string title, string sha) =>
         _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.FormerItemKey == itemKey && e.Title is { } old
             && KindOf(e) == kind && SameName(kind, old, title) && TryHash(FullPath(e.RelativePath)) == sha);
+
+    // A file from a pairing that has ended, with the name (perhaps numbered) and the content wanted now: a phone
+    // that pairs again gets a new id. Never one of a phone that is still paired, which "unknown" might be.
+    private RegistryEntry? FindLeftBehind(string deviceId, ItemKind kind, string title, string sha)
+    {
+        var wanted = WantedPath(kind, title);
+        return _registry.All()
+            .Where(e => e.Origin is not (PcOrigin or StateRecovery.UnknownOrigin) && e.Origin != deviceId
+                && !_isPaired(e.Origin))
+            .Select(e => (Entry: e, Number: NumberOf(e.RelativePath, wanted)))
+            .Where(c => c.Number > 0)
+            .OrderBy(c => c.Number)
+            .Select(c => c.Entry)
+            .FirstOrDefault(e => TryHash(FullPath(e.RelativePath)) == sha);
+    }
+
+    // 1 for the wanted path itself, n for the one FreePath gives as "name (n)", 0 for any other.
+    private static int NumberOf(string path, string wanted)
+    {
+        if (path.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return 1;
+        var counter = Counter().Match(Path.GetFileNameWithoutExtension(path));
+        if (!counter.Success || !int.TryParse(counter.Groups[1].Value, out var n) || n < 2) return 0;
+        var numbered = Path.Combine(Path.GetDirectoryName(wanted)!, FileNameSanitizer.WithCounter(Path.GetFileName(wanted), n));
+        return path.Equals(numbered, StringComparison.OrdinalIgnoreCase) ? n : 0;
+    }
+
+    [GeneratedRegex(@" \(([0-9]+)\)$")]
+    private static partial Regex Counter();
+
+    private static bool IsAt(RegistryEntry entry, string relativePath) =>
+        entry.RelativePath.Equals(relativePath, StringComparison.OrdinalIgnoreCase);
 
     // File names ignore case on Windows.
     private static bool SameName(ItemKind kind, string title, string other) =>
@@ -277,7 +373,7 @@ public class FileStore
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
-    private static string? TryHash(string path)
+    internal static string? TryHash(string path)
     {
         try
         {
