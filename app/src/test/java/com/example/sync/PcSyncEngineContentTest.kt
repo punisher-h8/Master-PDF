@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.sun.net.httpserver.HttpExchange
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.NormalizedPoint
@@ -18,9 +19,12 @@ import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -75,7 +79,8 @@ class PcSyncEngineContentTest {
             clientFactory = { _, _ -> pc },
             findEndpoint = { _, _ -> found },
             content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
-            backoff = PullBackoff { clock }
+            backoff = PullBackoff { clock },
+            outOfMemory = mutableSetOf()
         )
         gallery = Robolectric.buildContentProvider(FakeGallery::class.java).create("media").get()
         gallery.folder = folder.newFolder()
@@ -170,6 +175,19 @@ class PcSyncEngineContentTest {
     }
 
     @Test
+    fun outOfMemory_isForgottenWhenTheItemChanges() = runBlocking {
+        val doc = addDocument("Big pages")
+        annotate(doc)
+        render = { throw OutOfMemoryError() }
+        assertEquals(1, engine.runOnce().pending)
+        repository.renameDocument(doc.id, "Renamed")
+        assertEquals(1, engine.runOnce().pending)
+        assertEquals(0, syncDao.skippedCount())
+        assertEquals(0, engine.runOnce().pending)
+        assertEquals(1, syncDao.skippedCount())
+    }
+
+    @Test
     fun itemThatCannotBeSent_isSkippedUntilItChanges() = runBlocking {
         val broken = addDocument("Broken")
         annotate(broken)
@@ -181,17 +199,20 @@ class PcSyncEngineContentTest {
         var renders = 0
         render = { renders++; throw OutOfMemoryError("page too large") }
 
+        // Memory may only have been short for a moment: the page too large for it gets a second try.
+        assertEquals(SyncOutcome(0, 0, 1, reachable = true, unauthorized = false), engine.runOnce())
+        assertEquals(2, syncDao.skippedCount())
         assertEquals(SyncOutcome(0, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
         assertEquals(3, syncDao.skippedCount())
         engine.runOnce()
-        assertEquals(1, renders)
+        assertEquals(2, renders)
         assertTrue(pc.uploads.isEmpty())
 
         // On request it is tried again, and so it is once it has changed.
         engine.queueAllExisting()
         assertEquals(0, syncDao.skippedCount())
         engine.runOnce()
-        assertEquals(2, renders)
+        assertEquals(3, renders)
         assertEquals(3, syncDao.skippedCount())
         render = { it.apply { writeText("%PDF1 fine") } }
         repository.renameDocument(broken.id, "Fixed")
@@ -440,25 +461,46 @@ class PcSyncEngineContentTest {
     }
 
     @Test
-    fun failingPull_waitsAnHour_orForANewVersion_andBlocksNothing() = runBlocking {
+    fun failingPull_waitsLongerEachTime_upToAnHour_andBlocksNothing() = runBlocking {
         pc.put("bad", "Bad.pdf", "%PDF1 bad")
-        pc.put("big", "Big.pdf", "%PDF1 big")
         pc.put("good", "Good.pdf", "%PDF1 good")
-        pc.beforeDownload = { if (it == "big") throw OutOfMemoryError() else it == "good" }
+        pc.beforeDownload = { if (it == "bad") throw OutOfMemoryError() else true }
         assertEquals(1, engine.runOnce().downloaded)
-        assertEquals(listOf("bad", "big", "good"), pc.downloads)
         assertNull(syncDao.find("PC_PDF", "bad"))
+        pc.downloads.clear()
 
-        clock += 59 * 60_000L
+        for ((tries, minutes) in listOf(1, 2, 4, 8, 16, 32, 60, 60).withIndex()) {
+            clock += minutes * 60_000L - 1
+            engine.runOnce()
+            assertEquals("still waiting for $minutes minutes", tries, pc.downloads.size)
+            clock += 1
+            engine.runOnce()
+            assertEquals("tried after $minutes minutes", tries + 1, pc.downloads.size)
+        }
+    }
+
+    @Test
+    fun failedPull_isTriedAtOnce_forANewVersionOrAManualSync() = runBlocking {
+        pc.put("bad", "Bad.pdf", "%PDF1 bad")
+        pc.beforeDownload = { false }
+        repeat(4) {
+            engine.runOnce()
+            clock += 60 * 60_000L
+        }
         engine.runOnce()
-        assertEquals(3, pc.downloads.size)
-        pc.put("big", "Big.pdf", "%PDF1 smaller")
+        assertEquals(5, pc.downloads.size)
+
+        // A new version starts over with the short wait.
+        pc.put("bad", "Bad.pdf", "%PDF1 changed")
         engine.runOnce()
-        assertEquals(listOf("big"), pc.downloads.drop(3))
         clock += 60_000L
+        engine.runOnce()
+        assertEquals(7, pc.downloads.size)
+
+        engine.runOnce()
+        assertEquals(7, pc.downloads.size)
         pc.beforeDownload = { true }
-        assertEquals(1, engine.runOnce().downloaded)
-        assertEquals(listOf("bad"), pc.downloads.drop(4))
+        assertEquals(1, engine.runOnce(manual = true).downloaded)
     }
 
     @Test
@@ -546,6 +588,89 @@ class PcSyncEngineContentTest {
         engine.queueAllExisting()
         engine.runOnce()
         assertEquals(listOf("New", "Old 1", "Old 2", "New"), pc.uploads.map { it.title })
+    }
+
+    /** An engine whose unpair requests really go out. */
+    private fun realClientEngine(syncDao: SyncDao = this.syncDao) = PcSyncEngine(
+        context, repository, dao, syncDao, prefs,
+        clientFactory = { link, endpoint -> PcSyncClient(link, endpoint) },
+        findEndpoint = { _, _ -> found },
+        content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
+        backoff = PullBackoff { clock },
+        outOfMemory = mutableSetOf()
+    )
+
+    private fun TestHttpsServer.pairingAnswers(token: String, onDelete: (HttpExchange) -> Unit = { it.reply(200) }) {
+        handler = { exchange, request ->
+            if (request.method == "DELETE") onDelete(exchange)
+            else exchange.reply(200, """{"deviceId":"d","token":"$token","pcName":"Desk"}""")
+        }
+    }
+
+    private fun TestHttpsServer.payload() = PairingPayload("Desk", listOf("127.0.0.1"), port, fingerprint, "code")
+
+    private fun TestHttpsServer.unpairs() =
+        requests.filter { it.method == "DELETE" }.map { it.path to it.header("Authorization") }
+
+    private fun noWifi() = shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+
+    @Test
+    fun pairingAgainWithTheSamePc_removesTheOldPairingThere() = runBlocking {
+        noWifi()
+        TestHttpsServer().use { server ->
+            prefs.setPcLink(link.copy(fingerprintHex = server.fingerprint, revoked = true))
+            server.pairingAnswers("new")
+            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
+            assertEquals(listOf("/v1/pair" to "Bearer token"), server.unpairs())
+            assertEquals("new", prefs.pcLinkFlow.first()!!.deviceToken)
+        }
+    }
+
+    @Test
+    fun pairingWithAnotherPc_orWithTheSameToken_removesNothing() = runBlocking {
+        noWifi()
+        TestHttpsServer().use { server ->
+            server.pairingAnswers("new") // The old link is to a PC with another fingerprint.
+            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
+            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
+            assertEquals(emptyList<Any>(), server.unpairs())
+        }
+    }
+
+    @Test
+    fun oldPairingThatCannotBeRemoved_doesNotUndoOrHoldUpTheNewOne() = runBlocking {
+        noWifi()
+        TestHttpsServer().use { server ->
+            prefs.setPcLink(link.copy(fingerprintHex = server.fingerprint))
+            server.pairingAnswers("new") { Thread.sleep(20_000) }
+            val started = System.nanoTime()
+            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
+            assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
+            assertEquals(1, server.unpairs().size)
+            assertEquals("new", prefs.pcLinkFlow.first()!!.deviceToken)
+        }
+    }
+
+    @Test
+    fun pairingCancelledWhileItIsStored_isStoredWhole() = runBlocking {
+        noWifi()
+        addDocument("Waiting")
+        engine.runOnce()
+        lateinit var pairing: Job
+        val cancellingDao = object : SyncDao by syncDao {
+            override suspend fun replacePhoneItems(baseline: List<SyncItemEntity>) {
+                syncDao.replacePhoneItems(baseline)
+                pairing.cancel() // The screen that asked for it is left.
+            }
+        }
+        TestHttpsServer().use { server ->
+            server.pairingAnswers("new")
+            pairing = launch(start = CoroutineStart.LAZY) {
+                realClientEngine(cancellingDao).pairWith(server.payload(), "Phone")
+            }
+            pairing.join()
+        }
+        assertEquals("new", prefs.pcLinkFlow.first()!!.deviceToken)
     }
 
     @Test

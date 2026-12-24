@@ -14,12 +14,15 @@ import com.example.data.PdfRepository
 import com.example.data.UnreadablePdfException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 /** What a pass did. [pending] is what still waits to be sent. */
 data class SyncOutcome(
@@ -40,7 +43,9 @@ class PcSyncEngine internal constructor(
     private val clientFactory: (PcLink, PcEndpoint) -> PcSyncApi,
     private val findEndpoint: suspend (Context, PcLink) -> PcEndpoint?,
     private val content: PcSyncContent,
-    private val backoff: PullBackoff = pullBackoff
+    private val backoff: PullBackoff = pullBackoff,
+    /** Items there was not enough memory to prepare, once, as kind, key and fingerprint. */
+    private val outOfMemory: MutableSet<Triple<String, String, String>> = outOfMemoryItems
 ) {
     constructor(
         context: Context,
@@ -62,9 +67,13 @@ class PcSyncEngine internal constructor(
 
     suspend fun collectLocalItems(): List<LocalItem> = withContext(Dispatchers.IO) { content.items(syncDao.all()) }
 
-    /** One pass in both directions. What fails is left for the next pass and does not hold up the rest. */
-    suspend fun runOnce(): SyncOutcome = withContext(Dispatchers.IO) {
+    /**
+     * One pass in both directions. What fails is left for the next pass and does not hold up the rest.
+     * A [manual] pass, asked for by the user, also retries at once what failed to download before.
+     */
+    suspend fun runOnce(manual: Boolean = false): SyncOutcome = withContext(Dispatchers.IO) {
         passes.withLock {
+            if (manual) backoff.clear()
             content.clearCache()
             repository.deleteStagingFiles()
             val link = prefs.pcLinkFlow.first()?.takeIf { it.isActive }
@@ -84,20 +93,43 @@ class PcSyncEngine internal constructor(
     /**
      * Pairs with the PC of a scanned QR code. Each time, what is on the phone by then counts as already
      * there and is not sent. The PC's files are not marked: those are wanted. A failure changes nothing.
+     * The same PC is asked to forget the pairing this one replaces, so it does not list the phone twice.
      */
     suspend fun pairWith(payload: PairingPayload, deviceName: String): Boolean = withContext(Dispatchers.IO) {
+        var replaced: PcLink? = null
         passes.withLock {
             val link = pair(payload, deviceName) ?: return@withContext false
+            val old = prefs.pcLinkFlow.first()
             val registry = syncDao.all()
             val fromPc = registry.filter { it.state == "FROM_PC" }.map { it.localKey }.toSet()
             val existing = content.items(registry).filter { it.kind != "PDF" || it.localKey !in fromPc }
-            syncDao.replacePhoneItems(SyncPlanner.baseline(existing))
-            // Last: with a link but no baseline, a crash here would send the whole library.
-            prefs.setPcLink(link)
+            // Together: a new baseline under the old link would drop what waited to be sent over it.
+            withContext(NonCancellable) {
+                syncDao.replacePhoneItems(SyncPlanner.baseline(existing))
+                // Last: with a link but no baseline, a crash here would send the whole library.
+                prefs.setPcLink(link)
+            }
+            if (old != null && old.fingerprintHex == link.fingerprintHex && old.deviceToken != link.deviceToken) {
+                // It answers where the new pairing was just made.
+                replaced = old.copy(port = link.port, lastHost = link.lastHost)
+            }
         }
         PcSyncScheduler.ensurePeriodic(app)
         PcSyncScheduler.requestSoon(app)
+        replaced?.let { unpairReplaced(it) }
         true
+    }
+
+    /** Best effort: the new pairing stands whatever happens here. */
+    private suspend fun unpairReplaced(old: PcLink) {
+        val host = old.lastHost ?: return
+        try {
+            withTimeoutOrNull(REPLACED_UNPAIR_TIMEOUT_MS) { clientFactory(old, PcEndpoint(host, old.port)).unpair() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Old pairing not removed: ${e.javaClass.simpleName}")
+        }
     }
 
     /** Sends everything on the phone, including what was there before pairing. */
@@ -204,6 +236,7 @@ class PcSyncEngine internal constructor(
     }
 
     private suspend fun prepare(item: LocalItem): Prepared {
+        var tooLarge = false
         val failure = try {
             val file = content.fileFor(item) ?: return Prepared.NotNow
             if (file.length() <= MAX_BYTES) return Prepared.Ready(file, sha256Hex(file))
@@ -213,10 +246,13 @@ class PcSyncEngine internal constructor(
             throw e
         } catch (e: Exception) {
             e
-        } catch (e: OutOfMemoryError) { // Its pages are too large to render on this phone.
+        } catch (e: OutOfMemoryError) { // Its pages may be too large to render on this phone.
+            tooLarge = true
             e
         }
         Log.w(TAG, "Item not readable: ${failure.javaClass.simpleName}")
+        // Memory may only have been short for a moment, so the first time it is left waiting.
+        if (tooLarge && outOfMemory.add(Triple(item.kind, item.localKey, item.fingerprint))) return Prepared.NotNow
         return if (content.isStorageLow()) Prepared.NotNow else Prepared.Unsendable
     }
 
@@ -237,6 +273,7 @@ class PcSyncEngine internal constructor(
             if (backoff.isWaiting(file.fileId, sha)) continue
             val failure: Throwable? = try {
                 take(client, file, sha, listed, progress)
+                backoff.succeeded(file.fileId)
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -338,6 +375,7 @@ class PcSyncEngine internal constructor(
 
     companion object {
         private const val TAG = "PcSyncEngine"
+        private const val REPLACED_UNPAIR_TIMEOUT_MS = 3_000L
         private val WAITING = setOf("PENDING", "SKIPPED")
 
         // One at a time in the whole process: a pass must never see half of what another one does.
@@ -345,6 +383,7 @@ class PcSyncEngine internal constructor(
 
         // Kept between passes, each of which has its own engine. An app restart forgets it.
         private val pullBackoff = PullBackoff(SystemClock::elapsedRealtime)
+        private val outOfMemoryItems: MutableSet<Triple<String, String, String>> = ConcurrentHashMap.newKeySet()
 
         fun create(context: Context): PcSyncEngine {
             val app = context.applicationContext
