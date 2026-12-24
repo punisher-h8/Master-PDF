@@ -171,6 +171,10 @@ fun PcLinkContent(
                             onSyncNow = { tap(); onSyncNow() },
                             onSendPrevious = { tap(); onSendPrevious() }
                         )
+                        // A PC that was set up again cannot be reached over the old link.
+                        if (state.reachable == false) {
+                            ScanButton(strings, enabled = !state.busy) { tap(); onScan() }
+                        }
                     }
                     TextButton(
                         onClick = { tap(); confirmingUnlink = true },

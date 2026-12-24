@@ -121,6 +121,15 @@ class PcLinkScreenTest {
     }
 
     @Test
+    fun unreachable_offersTheScanToo_andKeepsTheRest() {
+        show(linked.copy(reachable = false))
+        text(s.pcLinkRelink).assertDoesNotExist()
+        click(s.pcLinkScan)
+        click(s.pcLinkSyncNow)
+        assertEquals(listOf("scan", "sync"), calls)
+    }
+
+    @Test
     fun withoutWifi_saysSoOnce() {
         show(linked.copy(reachable = false, message = PcLinkMessage.WIFI_NEEDED))
         text(s.pcLinkWifiOnly).assertExists() // Fails if it is there twice.

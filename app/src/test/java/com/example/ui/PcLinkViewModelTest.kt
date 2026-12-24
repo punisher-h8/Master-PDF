@@ -246,6 +246,25 @@ class PcLinkViewModelTest {
     }
 
     @Test
+    fun onceEverythingIsSent_theBarGivesWayToTheDownloads() {
+        linked()
+        addDocument("A")
+        addDocument("B")
+        pc.put("f1", "Long.pdf", "%PDF1 long")
+        val downloading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        pc.beforeDownload = { downloading.complete(Unit); release.await(); false }
+        val vm = viewModel()
+        vm.syncNow()
+        runBlocking { withTimeout(10_000) { downloading.await() } }
+        assertEquals(2, pc.uploads.size)
+        assertNull(work.status.value.progress)
+        assertEquals(PcLinkActivity.SYNCING, work.status.value.activity)
+        release.complete(Unit)
+        vm.await { !it.busy }
+    }
+
+    @Test
     fun aPcThatIsGoneByTheTimeThePassEnds_isNotReportedUnreachable() {
         linked()
         found = null

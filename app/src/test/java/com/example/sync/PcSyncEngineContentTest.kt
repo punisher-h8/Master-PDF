@@ -741,6 +741,18 @@ class PcSyncEngineContentTest {
     }
 
     @Test
+    fun pairingWithThePcsNewCertificate_replacesTheLink() = runBlocking {
+        TestHttpsServer().use { server ->
+            server.pairingAnswers("new")
+            found = null // The old certificate is not there any more.
+            assertEquals(PcStatus.UNREACHABLE, engine.checkPc())
+            assertEquals(PairResult.PAIRED, engine.pairWith(server.payload(), "Phone"))
+            val now = prefs.pcLinkFlow.first()!!
+            assertEquals(server.fingerprint to "new", now.fingerprintHex to now.deviceToken)
+        }
+    }
+
+    @Test
     fun oldPairingThatCannotBeRemoved_doesNotUndoOrHoldUpTheNewOne() = runBlocking {
         TestHttpsServer().use { server ->
             prefs.setPcLink(link.copy(fingerprintHex = server.fingerprint))

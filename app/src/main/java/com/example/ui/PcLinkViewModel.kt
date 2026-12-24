@@ -93,6 +93,9 @@ class PcLinkWork(val scope: CoroutineScope) {
 
     fun sending(sent: Int, total: Int) = status.update { it.copy(progress = PcLinkProgress(sent, total)) }
 
+    /** Downloads may still follow, and the bar is not about those. */
+    fun allSent() = status.update { it.copy(progress = null) }
+
     fun reached(link: PcLink, reachable: Boolean?) =
         status.update { it.copy(checkedPairing = link.pairedAt, reachable = reachable) }
 
@@ -286,7 +289,9 @@ class PcLinkViewModel internal constructor(
 
         val link = prefs.pcLinkFlow.first()?.takeIf(::usable) ?: return
         work.status.update { it.copy(activity = PcLinkActivity.SYNCING) }
-        val outcome = engine.runOnce(manual) { sent, total -> if (total >= barFrom) work.sending(sent, total) }
+        val outcome = engine.runOnce(manual, onSent = work::allSent) { sent, total ->
+            if (total >= barFrom) work.sending(sent, total)
+        }
         // A link that was dropped meanwhile says nothing about the PC.
         val now = prefs.pcLinkFlow.first()
         if (!outcome.reachable && (now == null || now.deviceToken != link.deviceToken || !usable(now))) return

@@ -79,10 +79,12 @@ class PcSyncEngine internal constructor(
      * One pass in both directions. What fails is left for the next pass and does not hold up the rest.
      * A [manual] pass, asked for by the user, runs even with automatic sync switched off, and retries at
      * once what failed to download before. [onProgress] is told how many of the items to send have been
-     * sent: before the first and after each.
+     * sent: before the first and after each. [onSent] is called when the sending is over and the PC's
+     * files are next.
      */
     suspend fun runOnce(
         manual: Boolean = false,
+        onSent: () -> Unit = {},
         onProgress: (sent: Int, total: Int) -> Unit = { _, _ -> }
     ): SyncOutcome = withContext(Dispatchers.IO) {
         passes.withLock {
@@ -97,7 +99,10 @@ class PcSyncEngine internal constructor(
             val client = clientFactory(link, endpoint)
             val progress = Progress()
             val stop = upload(client, link, manual, planned, progress, onProgress)
-                ?: pull(client, link, manual, progress)
+                ?: run {
+                    onSent()
+                    pull(client, link, manual, progress)
+                }
             // The token only stops working when the PC removed this phone; the owner has to link again.
             if (stop == Stop.UNAUTHORIZED) prefs.setPcRevoked(link.deviceToken)
             if (stop == null) prefs.setPcLastSync(link.deviceToken, System.currentTimeMillis())
