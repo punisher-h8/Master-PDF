@@ -105,3 +105,28 @@ jobs:
           name: Master-PDF-APK
           path: dist/
           retention-days: 3
+
+  build-desktop:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run Desktop Tests
+        run: dotnet test desktop
+
+      - name: Publish Windows App
+        run: dotnet publish desktop/src/MasterPdfSync.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o out
+
+      - name: Upload Master PDF Sync Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Master-PDF-Sync-exe
+          path: out/Master-PDF-Sync.exe
+          retention-days: 3
