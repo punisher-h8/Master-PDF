@@ -1,17 +1,30 @@
 package com.example.sync
 
 import android.content.Context
+import android.net.Uri
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
+import androidx.work.Data
+import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import androidx.work.impl.WorkManagerImpl
+import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import com.example.data.AppPreferencesRepository
+import com.example.data.FolioDatabase
+import com.example.data.InkStroke
+import com.example.data.NormalizedPoint
 import com.example.data.PcLink
+import com.example.data.PdfDocumentEntity
+import com.example.data.PdfRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -20,9 +33,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executor
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [ShadowPdfReader::class, ShadowPdfReader.ShadowPage::class])
 class PcSyncSchedulerTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -30,7 +46,14 @@ class PcSyncSchedulerTest {
     private val link = PcLink("PC", "a".repeat(64), "token", 53317, emptyList(), null, enabled = true, pairedAt = 1L)
 
     @After
-    fun tearDown() = runBlocking { prefs.setPcLink(null) }
+    fun tearDown() = runBlocking {
+        prefs.setPcLink(null)
+        if (WorkManager.isInitialized()) {
+            WorkManager.getInstance(context).cancelAllWork().result.get()
+            WorkManager.getInstance(context).pruneWork().result.get()
+        }
+        Unit
+    }
 
     private fun work(name: String): List<WorkInfo> =
         WorkManager.getInstance(context).getWorkInfosForUniqueWork(name).get()
@@ -59,15 +82,81 @@ class PcSyncSchedulerTest {
     }
 
     @Test
-    fun requests_followTheLink_andNeverTouchARun() = runBlocking {
+    fun triggerWorker_queuesTheRun() = runBlocking {
+        initWorkManager()
+        prefs.setPcLink(link)
+        WorkManager.getInstance(context).cancelUniqueWork("pc-sync-run").result.get()
+        val before = work("pc-sync-run").map { it.id }
+        val worker = PcSyncTriggerWorker(context, workerParameters())
+        assertEquals(ListenableWorker.Result.success(), worker.doWork())
+        assertEquals(1, work("pc-sync-run").count { it.id !in before && it.state == WorkInfo.State.ENQUEUED })
+    }
+
+    @Test
+    fun libraryChanges_requestASync_onlyWhenLinked() = runBlocking {
+        initWorkManager()
+        val database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
+        try {
+            val repository = PdfRepository(context, database.pdfDao(), fakeCloudStorage(context), database.syncDao())
+            val source = File(context.cacheDir, "source.pdf").apply { writeText("%PDF1 x") }
+            lateinit var doc: PdfDocumentEntity
+            val changes = listOf<Pair<String, suspend () -> Unit>>(
+                "insert" to { doc = repository.importExternalPdf(Uri.fromFile(source)).getOrThrow() },
+                "stroke" to {
+                    repository.savePageStrokes(
+                        doc.id, 0, listOf(InkStroke(listOf(NormalizedPoint(0f, 0f)), 0, 0.01f, isHighlighter = false))
+                    )
+                },
+                "erase" to { repository.savePageStrokes(doc.id, 0, emptyList()) },
+                "rename" to { repository.renameDocument(doc.id, "New title") },
+                "lock" to { doc = repository.lockDocumentWithPassword(doc, "secret").getOrThrow() },
+                "unlock" to { repository.removeDocumentLock(doc) }
+            )
+            fun requests() = work("pc-sync-soon").map { it.id }.toSet()
+
+            prefs.setPcLink(null)
+            val before = requests()
+            for ((_, change) in changes) change()
+            delay(500)
+            assertEquals(before, requests())
+
+            prefs.setPcLink(link)
+            for ((name, change) in changes) {
+                val earlier = requests()
+                change()
+                withTimeoutOrNull(5_000) { while ((requests() - earlier).isEmpty()) delay(20) }
+                assertTrue(name, (requests() - earlier).isNotEmpty())
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun initWorkManager() {
         if (!WorkManager.isInitialized()) WorkManager.initialize(context, Configuration.Builder().build())
+    }
+
+    private fun workerParameters(): WorkerParameters {
+        val direct = Executor { it.run() }
+        return WorkerParameters(
+            UUID.randomUUID(), Data.EMPTY, emptyList(), WorkerParameters.RuntimeExtras(), 1, 0, direct,
+            Dispatchers.IO, WorkManagerTaskExecutor(direct), Configuration.Builder().build().workerFactory,
+            { _, _, _ -> throw UnsupportedOperationException() }, { _, _, _ -> throw UnsupportedOperationException() }
+        )
+    }
+
+    @Test
+    fun requests_followTheLink_andNeverTouchARun() = runBlocking {
+        initWorkManager()
+        val old = listOf("pc-sync-soon", "pc-sync-periodic", "pc-sync-run").flatMap(::work).map { it.id }.toSet()
         for (off in listOf(null, link.copy(enabled = false), link.copy(revoked = true))) {
             prefs.setPcLink(off)
             PcSyncScheduler.requestSoon(context)
             PcSyncScheduler.ensurePeriodic(context)
             PcSyncScheduler.startRun(context)
             delay(300)
-            assertTrue((work("pc-sync-soon") + work("pc-sync-periodic") + work("pc-sync-run")).isEmpty())
+            val all = work("pc-sync-soon") + work("pc-sync-periodic") + work("pc-sync-run")
+            assertEquals(old, all.map { it.id }.toSet())
         }
 
         prefs.setPcLink(link)
