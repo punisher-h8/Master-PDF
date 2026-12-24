@@ -111,6 +111,13 @@ public partial class SyncServer
 
     public static void MapEndpoints(WebApplication app, SyncServices s)
     {
+        // Comes before the endpoints, so nothing at all is read or done for a request from outside the LAN.
+        app.Use((context, next) =>
+        {
+            if (IsLocal(context.Connection.RemoteIpAddress)) return next(context);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        });
         app.MapPost("/v1/pair", Handle(context => PairAsync(context, s)));
         app.MapGet("/v1/status", Authorized(s, (_, _) =>
             Task.FromResult(Results.Json(new { pcName = s.PcName, version = ApiVersion }))));
@@ -135,6 +142,16 @@ public partial class SyncServer
         .Select(a => a.ToString())
         .Distinct()
         .ToList();
+
+    // No address at all means the request did not come over a network.
+    private static bool IsLocal(IPAddress? address)
+    {
+        if (address is null) return true;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        return IPAddress.IsLoopback(address) || IsPrivate(address) || address.IsIPv6LinkLocal
+            || address.IsIPv6UniqueLocal
+            || (address.AddressFamily == AddressFamily.InterNetwork && address.GetAddressBytes() is [169, 254, ..]);
+    }
 
     internal static bool IsPrivate(IPAddress address)
     {

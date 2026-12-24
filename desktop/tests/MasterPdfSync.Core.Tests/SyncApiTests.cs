@@ -27,6 +27,9 @@ public sealed class SyncApiTests : IAsyncLifetime
     // Lets a test stand in for a request body that the real server cuts off.
     private Stream? _requestBody;
 
+    // Where the requests come from. The test server itself gives none.
+    private IPAddress? _remoteAddress;
+
     public SyncApiTests()
     {
         _devices = new DeviceStore(_temp.Paths);
@@ -43,6 +46,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         _app.Use((context, next) =>
         {
             if (_requestBody is not null) context.Request.Body = _requestBody;
+            if (_remoteAddress is not null) context.Connection.RemoteIpAddress = _remoteAddress;
             return next(context);
         });
         SyncServer.MapEndpoints(_app, _services);
@@ -101,6 +105,50 @@ public sealed class SyncApiTests : IAsyncLifetime
 
     private async Task<JsonElement> ListPcFiles() =>
         await _client.GetFromJsonAsync<JsonElement>("/v1/files?origin=pc");
+
+    [Theory]
+    [InlineData("8.8.8.8")]
+    [InlineData("172.32.0.1")]
+    [InlineData("100.64.0.1")]
+    [InlineData("::ffff:8.8.8.8")]
+    [InlineData("2001:4860:4860::8888")]
+    public async Task RequestFromOutsideTheLan_403_BeforeAnythingElse(string address)
+    {
+        await SignIn();
+        _remoteAddress = IPAddress.Parse(address);
+        var code = _pairing.NewCode();
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/v1/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(Put())).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/no-such-path")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await _client.PostAsJsonAsync("/v1/pair", new { code, deviceName = "Pixel" })).StatusCode);
+
+        Assert.Single(_devices.All());
+        Assert.False(Directory.Exists(_temp.Paths.FilesDir));
+        // The code was not used up.
+        _remoteAddress = IPAddress.Parse("192.168.1.20");
+        Assert.Equal(HttpStatusCode.OK,
+            (await _client.PostAsJsonAsync("/v1/pair", new { code, deviceName = "Pixel" })).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("::1")]
+    [InlineData("10.1.2.3")]
+    [InlineData("172.16.0.1")]
+    [InlineData("192.168.1.20")]
+    [InlineData("169.254.7.7")]
+    [InlineData("::ffff:192.168.1.20")]
+    [InlineData("fe80::1")]
+    [InlineData("fd12:3456::1")]
+    public async Task RequestFromTheLan_IsAnswered(string address)
+    {
+        await SignIn();
+        _remoteAddress = IPAddress.Parse(address);
+
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/v1/status")).StatusCode);
+    }
 
     [Theory]
     [InlineData(null)]
