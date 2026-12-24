@@ -9,7 +9,7 @@ public enum ReceiveResult { Saved, Unchanged, HashMismatch, TooLarge, Busy }
 /// <summary>Writes the files phones send and lists the files the PC offers. Safe to use from several threads.</summary>
 public class FileStore
 {
-    private const long MaxBytes = 500L * 1024 * 1024;
+    internal const long MaxBytes = 500L * 1024 * 1024;
     private const string PcOrigin = "pc";
     private const string PcCopyMark = " (نسخة الكمبيوتر)";
     private const string StagingExtension = ".mpsync-tmp";
