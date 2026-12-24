@@ -72,7 +72,7 @@ object PdfEngine {
         return if (cleaned.isEmpty()) "Document_${System.currentTimeMillis()}" else cleaned
     }
 
-    private fun uniquePdfFile(context: Context, title: String): File {
+    internal fun uniquePdfFile(context: Context, title: String): File {
         val dir = ensureDir(context, "pdfs")
         val base = sanitizeFileName(title)
         var candidate = File(dir, "$base.pdf")
@@ -940,18 +940,23 @@ object PdfEngine {
         context: Context,
         title: String,
         pages: List<ScannedPageItem>,
-        save: (Bitmap, String) -> Boolean = { bmp, name ->
+        onImageSaved: (String) -> Unit = {},
+        // Returns the key of the saved image, or null if it could not be saved.
+        save: (Bitmap, String) -> String? = { bmp, name ->
             saveBitmapToGallery(context, bmp, name, "image/jpeg", Bitmap.CompressFormat.JPEG, 90)
         }
     ): Int {
         var saved = 0
         forEachProcessedScanPage(context, pages) { n, bmp ->
-            val ok = try {
+            val key = try {
                 save(bmp, scanImageFileName(title, n))
             } catch (e: Exception) {
-                false
+                null
             }
-            if (ok) saved++
+            if (key != null) {
+                saved++
+                onImageSaved(key)
+            }
         }
         return saved
     }
@@ -1153,7 +1158,8 @@ object PdfEngine {
         sourceDoc: PdfDocumentEntity,
         startPageOneBased: Int,
         endPageOneBased: Int,
-        format: ExportImageFormat
+        format: ExportImageFormat,
+        onImageSaved: (String) -> Unit = {}
     ): Int {
         val pfd = openFileDescriptor(context, sourceDoc.uriString, sourceDoc.isLocalFile) ?: return 0
         var exportedCount = 0
@@ -1172,7 +1178,10 @@ object PdfEngine {
                     val fileName = "${baseName}_p${i + 1}_${System.currentTimeMillis()}.${format.extension}"
                     val saved = saveBitmapToGallery(context, bmp, fileName, format.mimeType, compressFormat)
                     bmp.recycle()
-                    if (saved) exportedCount++
+                    if (saved != null) {
+                        exportedCount++
+                        onImageSaved(saved)
+                    }
                 }
             }
         } finally {
@@ -1181,6 +1190,10 @@ object PdfEngine {
         return exportedCount
     }
 
+    /**
+     * Returns what identifies the saved image from now on: its content URI on API 29+, its absolute
+     * path before that. Null if it could not be saved.
+     */
     private fun saveBitmapToGallery(
         context: Context,
         bitmap: Bitmap,
@@ -1188,7 +1201,7 @@ object PdfEngine {
         mimeType: String,
         compressFormat: Bitmap.CompressFormat,
         quality: Int = 92
-    ): Boolean {
+    ): String? {
         return try {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
@@ -1199,19 +1212,30 @@ object PdfEngine {
                 }
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
             resolver.openOutputStream(uri)?.use { out ->
                 bitmap.compress(compressFormat, quality, out)
-            } ?: return false
+            } ?: return null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
+                uri.toString()
+            } else {
+                imagePath(context, uri) ?: uri.toString()
             }
-            true
         } catch (_: Exception) {
-            false
+            null
         }
+    }
+
+    @Suppress("DEPRECATION") // DATA: only used before API 29, where it is the real path.
+    private fun imagePath(context: Context, uri: Uri): String? = try {
+        context.contentResolver.query(uri, arrayOf(MediaStore.Images.Media.DATA), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    } catch (_: Exception) {
+        null
     }
 
     fun createTextPdf(
@@ -1645,7 +1669,8 @@ object PdfEngine {
     fun exportAnnotatedPdf(
         context: Context,
         sourceDoc: PdfDocumentEntity,
-        strokesByPage: Map<Int, List<InkStroke>>
+        strokesByPage: Map<Int, List<InkStroke>>,
+        destination: File? = null
     ): File? {
         val pfd = openFileDescriptor(context, sourceDoc.uriString, sourceDoc.isLocalFile) ?: return null
         val outDoc = PdfDocument()
@@ -1707,7 +1732,7 @@ object PdfEngine {
         } finally {
             runCatching { pfd.close() }
         }
-        val outFile = uniquePdfFile(context, "${sourceDoc.title}_Annotated")
+        val outFile = destination ?: uniquePdfFile(context, "${sourceDoc.title}_Annotated")
         FileOutputStream(outFile).use { outDoc.writeTo(it) }
         outDoc.close()
         return outFile

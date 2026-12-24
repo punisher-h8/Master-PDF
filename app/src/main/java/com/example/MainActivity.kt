@@ -14,6 +14,7 @@ import com.example.ai.configureAppCheck
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PdfRepository
+import com.example.sync.PcSyncScheduler
 import com.example.ui.MasterPdfRoot
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 
@@ -43,6 +44,11 @@ class MainActivity : FragmentActivity() {
                 onIncomingUriHandled = { incomingPdfUri = null }
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        PcSyncScheduler.requestSoon(this)
     }
 
     override fun onNewIntent(intent: Intent) {

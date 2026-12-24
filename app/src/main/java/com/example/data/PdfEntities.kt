@@ -95,3 +95,6 @@ data class PdfAnnotationEntity(
     val strokesPayload: String,
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+/** Which page of a document was annotated and when, without the strokes themselves. */
+data class AnnotationStamp(val documentId: Long, val pageIndex: Int, val updatedAt: Long)

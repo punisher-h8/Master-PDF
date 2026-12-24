@@ -24,6 +24,9 @@ interface PdfDao {
     @Query("SELECT * FROM pdf_documents WHERE uriString = :uriString LIMIT 1")
     suspend fun getDocumentByUri(uriString: String): PdfDocumentEntity?
 
+    @Query("SELECT * FROM pdf_documents WHERE isLocalFile = 1")
+    suspend fun getLocalDocuments(): List<PdfDocumentEntity>
+
     @Query("SELECT COUNT(*) FROM pdf_documents")
     suspend fun getDocumentCount(): Int
 
@@ -44,6 +47,9 @@ interface PdfDao {
 
     @Query("UPDATE pdf_documents SET title = :title WHERE id = :id")
     suspend fun updateTitle(id: Long, title: String)
+
+    @Query("UPDATE pdf_documents SET fileSizeBytes = :size, pageCount = :pages, thumbnailPath = :thumb WHERE id = :id")
+    suspend fun updateFileInfo(id: Long, size: Long, pages: Int, thumb: String?)
 
     @Query("UPDATE pdf_documents SET editableBody = :text WHERE id = :id")
     suspend fun updateEditableBody(id: Long, text: String)
@@ -135,6 +141,9 @@ interface PdfDao {
 
     @Query("SELECT * FROM pdf_annotations WHERE documentId = :documentId")
     suspend fun getAnnotationsForDocument(documentId: Long): List<PdfAnnotationEntity>
+
+    @Query("SELECT documentId, pageIndex, updatedAt FROM pdf_annotations")
+    suspend fun getAnnotationStamps(): List<AnnotationStamp>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAnnotation(annotation: PdfAnnotationEntity)

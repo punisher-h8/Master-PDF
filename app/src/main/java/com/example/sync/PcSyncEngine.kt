@@ -1,0 +1,317 @@
+package com.example.sync
+
+import android.content.Context
+import android.net.Uri
+import com.example.data.AppPreferencesRepository
+import com.example.data.FolioDatabase
+import com.example.data.PcLink
+import com.example.data.PdfDao
+import com.example.data.PdfDocumentEntity
+import com.example.data.PdfRepository
+import com.example.data.UnreadablePdfException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+/** What a pass did. [pending] is what still waits to be sent. */
+data class SyncOutcome(
+    val uploaded: Int,
+    val downloaded: Int,
+    val pending: Int,
+    val reachable: Boolean,
+    val unauthorized: Boolean
+)
+
+/** Sends this phone's documents and images to the paired PC and takes in the PC's PDFs. */
+class PcSyncEngine internal constructor(
+    context: Context,
+    private val repository: PdfRepository,
+    private val dao: PdfDao,
+    private val syncDao: SyncDao,
+    private val prefs: AppPreferencesRepository,
+    private val clientFactory: (PcLink, PcEndpoint) -> PcSyncApi,
+    private val findEndpoint: suspend (Context, PcLink) -> PcEndpoint?,
+    private val content: PcSyncContent
+) {
+    constructor(
+        context: Context,
+        repository: PdfRepository,
+        dao: PdfDao,
+        syncDao: SyncDao,
+        prefs: AppPreferencesRepository
+    ) : this(
+        context, repository, dao, syncDao, prefs,
+        clientFactory = { link, endpoint -> PcSyncClient(link, endpoint, context.applicationContext) },
+        findEndpoint = { app, link -> PcDiscovery.findReachableEndpoint(app, link) },
+        content = PcSyncContent(context.applicationContext, repository, dao)
+    )
+
+    private val app = context.applicationContext
+
+    /** Why a pass ends before everything is done. */
+    private enum class Stop { UNREACHABLE, UNAUTHORIZED, UNLINKED }
+
+    suspend fun collectLocalItems(): List<LocalItem> = withContext(Dispatchers.IO) { content.items(syncDao.all()) }
+
+    /** One pass in both directions. What fails is left for the next pass and does not hold up the rest. */
+    suspend fun runOnce(): SyncOutcome = withContext(Dispatchers.IO) {
+        passes.withLock {
+            content.clearCache()
+            val link = prefs.pcLinkFlow.first()?.takeIf { it.enabled }
+                ?: return@withLock outcome(Progress(), reachable = false)
+            val planned = markPending()
+            val endpoint = findEndpoint(app, link) ?: return@withLock outcome(Progress(), reachable = false)
+
+            val client = clientFactory(link, endpoint)
+            val progress = Progress()
+            val stop = upload(client, link, planned, progress) ?: pull(client, link, progress)
+            // The token only stops working when the PC removed this phone; the owner has to link again.
+            if (stop == Stop.UNAUTHORIZED) prefs.setPcSyncEnabled(false)
+            outcome(progress, reachable = stop != Stop.UNREACHABLE, unauthorized = stop == Stop.UNAUTHORIZED)
+        }
+    }
+
+    /**
+     * Pairs with the PC of a scanned QR code. What is on the phone by then counts as already there and
+     * is not sent. The PC's files are not marked: those are wanted.
+     */
+    suspend fun pairWith(payload: PairingPayload, deviceName: String): Boolean = withContext(Dispatchers.IO) {
+        passes.withLock {
+            val link = pair(payload, deviceName) ?: return@withContext false
+            // Without a link, rows of an unlinking that was cut short mean nothing any more.
+            if (prefs.pcLinkFlow.first() == null) syncDao.forgetPhoneItems()
+            val registry = syncDao.all()
+            val known = registry.map { it.kind to it.localKey }.toSet()
+            val unknown = content.items(registry).filter { (it.kind to it.localKey) !in known }
+            SyncPlanner.baseline(unknown).forEach { syncDao.upsert(it) }
+            // Last: with a link but no baseline, a crash here would send the whole library.
+            prefs.setPcLink(link)
+        }
+        PcSyncScheduler.ensurePeriodic(app)
+        PcSyncScheduler.requestSoon(app)
+        true
+    }
+
+    /** Sends everything on the phone, including what was there before pairing. */
+    suspend fun queueAllExisting() = withContext(Dispatchers.IO) {
+        passes.withLock {
+            if (prefs.pcLinkFlow.first() == null) return@withLock
+            // By id: the same image may be registered under another spelling of the volume.
+            val known = syncDao.all().filter { it.kind == "IMAGE" }.mapNotNull { imageId(it.localKey) }.toSet()
+            content.galleryImages().filter { imageId(it) !in known }.forEach { syncDao.edit("IMAGE", it) }
+            val registry = syncDao.all()
+            SyncPlanner.allAsPending(content.items(registry), registry).forEach { syncDao.upsert(it) }
+        }
+        PcSyncScheduler.requestSoon(app)
+    }
+
+    /** Forgets the PC at once, then tells it if it can be found. */
+    suspend fun unlink() = withContext(Dispatchers.IO) {
+        val link = prefs.pcLinkFlow.first()
+        prefs.setPcLink(null)
+        PcSyncScheduler.cancelAll(app) // Also ends a pass in progress, which would hold the lock.
+        passes.withLock {
+            if (prefs.pcLinkFlow.first() == null) syncDao.forgetPhoneItems()
+        }
+        if (link != null) findEndpoint(app, link)?.let { clientFactory(link, it).unpair() }
+        Unit
+    }
+
+    private suspend fun pair(payload: PairingPayload, deviceName: String): PcLink? {
+        suspend fun at(endpoint: PcEndpoint) = PcSyncClient.pair(payload, endpoint, deviceName, app)
+
+        val fromQr = payload.hosts.map { PcEndpoint(it, payload.port) }
+        return fromQr.firstNotNullOfOrNull { at(it) }
+            ?: PcDiscovery.discoverNsd(app, payload.fingerprintHex.take(PcDiscovery.FINGERPRINT_PREFIX_LENGTH))
+                .filter { it !in fromQr }
+                .firstNotNullOfOrNull { at(it) }
+    }
+
+    /**
+     * Plans the uploads and stores them as PENDING, so that they are counted and kept while the PC is
+     * away. Rows waiting for something that was deleted are dropped.
+     */
+    private suspend fun markPending(): List<LocalItem> {
+        val registry = syncDao.all()
+        val items = content.items(registry)
+        val present = items.map { it.kind to it.localKey }.toSet()
+        registry.filter { it.state == "PENDING" && (it.kind to it.localKey) !in present && content.isGone(it) }
+            .forEach { syncDao.delete(it.id) }
+
+        val planned = SyncPlanner.plan(items, registry)
+        SyncPlanner.allAsPending(planned, registry).forEach { syncDao.upsert(it) }
+        return planned
+    }
+
+    private suspend fun upload(
+        client: PcSyncApi,
+        link: PcLink,
+        planned: List<LocalItem>,
+        progress: Progress
+    ): Stop? {
+        for (item in planned) {
+            if (!isCurrent(link)) return Stop.UNLINKED
+            var sha = ""
+            var stop: Stop? = null
+            val result = try {
+                val file = content.fileFor(item)
+                try {
+                    when {
+                        file == null -> UploadResult.BUSY
+                        // The PC refuses it, so there is no point in reading it all.
+                        file.length() > MAX_BYTES -> UploadResult.REJECTED
+                        else -> {
+                            sha = sha256Hex(file)
+                            client.upload(item.kind.lowercase(), wireKey(item), item.title, sha, file)
+                        }
+                    }
+                } finally {
+                    file?.let(content::release)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                // A PC that refuses the token can also look like a broken connection.
+                stop = connectionProblem(client)
+                if (stop == Stop.UNAUTHORIZED) UploadResult.UNAUTHORIZED else UploadResult.BUSY
+            } catch (e: Exception) {
+                UploadResult.BUSY // Something about this item, such as a page that does not render.
+            } catch (e: OutOfMemoryError) {
+                UploadResult.BUSY // Its pages are too large to render on this phone.
+            }
+
+            val row = SyncPlanner.afterUpload(syncDao.find(item.kind, item.localKey), item, result, sha)
+                ?: return Stop.UNAUTHORIZED
+            syncDao.upsert(row)
+            if (row.state == "SYNCED") progress.uploaded++
+            if (stop != null) return stop
+        }
+        return null
+    }
+
+    private suspend fun pull(client: PcSyncApi, link: PcLink, progress: Progress): Stop? {
+        val files = try {
+            client.listPcFiles()
+        } catch (e: PcUnauthorizedException) {
+            return Stop.UNAUTHORIZED
+        } catch (e: IOException) {
+            return connectionProblem(client)
+        }
+        val listed = files.map { it.fileId }.toSet()
+        for (file in files) {
+            if (!isCurrent(link)) return Stop.UNLINKED
+            // Twice: the download and the copy in the library exist side by side for a moment.
+            if (file.size > MAX_BYTES || file.size * 2 > content.cacheDir.usableSpace) continue
+            val arrived = try {
+                take(client, file, listed, progress)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                true // Something about this file. The next pass tries again.
+            }
+            if (!arrived) connectionProblem(client)?.let { return it }
+        }
+        return null
+    }
+
+    /** Brings one PC file up to date in the library. Returns false if it could not be downloaded. */
+    private suspend fun take(client: PcSyncApi, file: PcFile, listed: Set<String>, progress: Progress): Boolean {
+        val sha = file.sha256.lowercase()
+        val pcRows = syncDao.all().filter { it.kind == "PC_PDF" }
+        val row = pcRows.find { it.localKey == file.fileId }
+        if (row?.sentSha256 == sha) return true
+
+        // Null if the user deleted it.
+        val doc = row?.linkedDocId?.let { dao.getDocumentById(it) }
+        if (row?.linkedDocId == null) {
+            // Renamed on the PC, or its registry was rebuilt: the same document under a new id.
+            val twin = pcRows.firstOrNull { it.sentSha256 == sha && isAlive(it.linkedDocId) }
+            if (twin != null) {
+                syncDao.edit("PC_PDF", file.fileId) {
+                    it.copy(state = "SYNCED", sentSha256 = sha, linkedDocId = twin.linkedDocId)
+                }
+                return true
+            }
+        } else {
+            // Deleted on the phone: it stays deleted.
+            if (doc == null) return true
+            // Its protected copy cannot be made again without the password. Once unlocked it is updated.
+            if (doc.isLocked) return true
+        }
+        // Two PC files with the same content share a document until one of them changes.
+        val shared = pcRows.any { it.linkedDocId == doc?.id && it.localKey != file.fileId && it.localKey in listed }
+
+        val temp = content.tempFile()
+        try {
+            if (!client.download(file.fileId, temp, sha)) return false
+            val result = if (doc == null || shared) {
+                repository.importSyncedPdf(temp, titleOf(file), file.fileId, sha)
+            } else {
+                repository.replaceDocumentFile(doc.id, temp).onSuccess { markReplaced(doc, file.fileId, sha) }
+            }
+            result.onSuccess { progress.downloaded++ }
+            // Remembered so that it is not downloaded in every pass; a new version is tried again.
+            if (result.exceptionOrNull() is UnreadablePdfException) {
+                syncDao.edit("PC_PDF", file.fileId) { it.copy(state = "SYNCED", sentSha256 = sha) }
+            }
+            return true
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private suspend fun markReplaced(doc: PdfDocumentEntity, fileId: String, sha: String) {
+        val fingerprint = content.fingerprintOf(doc)
+        syncDao.edit("PDF", doc.id.toString()) {
+            it.copy(state = "FROM_PC", fingerprint = fingerprint, sentSha256 = sha)
+        }
+        // Last: until it is written, the next pass replaces the file again.
+        syncDao.edit("PC_PDF", fileId) { it.copy(sentSha256 = sha) }
+    }
+
+    private suspend fun isAlive(docId: Long?) = docId != null && dao.getDocumentById(docId) != null
+
+    private suspend fun isCurrent(link: PcLink): Boolean {
+        val now = prefs.pcLinkFlow.first()
+        return now != null && now.enabled && now.deviceToken == link.deviceToken
+    }
+
+    /** After a failed request: null if the PC is fine and only that request failed. */
+    private suspend fun connectionProblem(client: PcSyncApi): Stop? = when (client.checkStatus()) {
+        PcStatus.OK -> null
+        PcStatus.UNAUTHORIZED -> Stop.UNAUTHORIZED
+        PcStatus.UNREACHABLE -> Stop.UNREACHABLE
+    }
+
+    private class Progress(var uploaded: Int = 0, var downloaded: Int = 0)
+
+    private suspend fun outcome(progress: Progress, reachable: Boolean, unauthorized: Boolean = false) =
+        SyncOutcome(progress.uploaded, progress.downloaded, syncDao.pendingCount(), reachable, unauthorized)
+
+    companion object {
+        // One at a time in the whole process: a pass must never see half of what another one does.
+        private val passes = Mutex()
+
+        fun create(context: Context): PcSyncEngine {
+            val app = context.applicationContext
+            val database = FolioDatabase.getInstance(app)
+            val repository = PdfRepository(app, database.pdfDao())
+            return PcSyncEngine(app, repository, database.pdfDao(), database.syncDao(), AppPreferencesRepository(app))
+        }
+
+        // The PC takes only plain characters in a key, which a content URI is not made of.
+        private fun wireKey(item: LocalItem) = if (item.kind == "PDF") item.localKey else sha256Hex(item.localKey)
+
+        private fun imageId(key: String) = if (key.startsWith("content:")) Uri.parse(key).lastPathSegment else null
+
+        private fun titleOf(file: PcFile): String {
+            val name = file.name
+            val title = if (name.endsWith(".pdf", ignoreCase = true)) name.dropLast(4) else name
+            return title.ifBlank { "PDF" }
+        }
+    }
+}

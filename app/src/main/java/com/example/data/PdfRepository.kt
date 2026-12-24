@@ -23,16 +23,28 @@ import com.example.pdf.PdfFormEngine
 import com.example.pdf.PdfFormField
 import com.example.pdf.PdfSecurityAndToolsEngine
 import com.example.pdf.PdfWordExportEngine
+import com.example.sync.PcSyncScheduler
+import com.example.sync.SyncDao
+import com.example.sync.moveIntoPlace
+import com.example.sync.pdfFingerprint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/** Android cannot open the PDF: it is damaged or needs a password. */
+class UnreadablePdfException : Exception("The PDF cannot be read")
 
 class PdfRepository(
     private val context: Context,
     private val dao: PdfDao,
-    private val cloudFileStorage: CloudFileStorage = CloudFileStorage()
+    private val cloudFileStorage: CloudFileStorage = CloudFileStorage(),
+    private val syncDao: SyncDao = FolioDatabase.getInstance(context).syncDao()
 ) {
     val allDocuments: Flow<List<PdfDocumentEntity>> = dao.observeAllDocuments()
     val allBookmarks: Flow<List<BookmarkWithDocument>> = dao.observeAllBookmarksWithDocuments()
@@ -42,6 +54,20 @@ class PdfRepository(
     fun observeDocument(documentId: Long): Flow<PdfDocumentEntity?> = dao.observeDocumentById(documentId)
     fun observeBookmarks(documentId: Long): Flow<List<PdfBookmarkEntity>> = dao.observeBookmarksForDocument(documentId)
     fun observeAnnotations(documentId: Long): Flow<List<PdfAnnotationEntity>> = dao.observeAnnotationsForDocument(documentId)
+
+    private suspend fun insertDocument(entity: PdfDocumentEntity): Long =
+        dao.insertDocument(entity).also { PcSyncScheduler.requestSoon(context) }
+
+    /** Remembers images just saved to the gallery for the PC. Without a paired PC nothing is recorded. */
+    private suspend fun registerSavedImages(keys: List<String>) = withContext(NonCancellable) {
+        try {
+            if (keys.isEmpty() || AppPreferencesRepository(context).pcLinkFlow.first() == null) return@withContext
+            keys.forEach { key -> syncDao.edit("IMAGE", key) { it.copy(state = "PENDING") } }
+            PcSyncScheduler.requestSoon(context)
+        } catch (e: Exception) {
+            // The images are in the gallery, which is what the user asked for.
+        }
+    }
 
     suspend fun getDocumentById(documentId: Long): PdfDocumentEntity? = withContext(Dispatchers.IO) {
         dao.getDocumentById(documentId)
@@ -90,7 +116,7 @@ class PdfRepository(
                     sourceType = PdfSourceType.GUIDE.name,
                     thumbnailPath = info.thumbnailPath
                 )
-                val id = dao.insertDocument(entity)
+                val id = insertDocument(entity)
                 return@withContext entity.copy(id = id)
             }
         }
@@ -116,8 +142,91 @@ class PdfRepository(
                 sourceType = PdfSourceType.IMPORTED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Adds a PDF received from the PC, along with the registry rows that tie it to the PC's file.
+     * Fails with [UnreadablePdfException] if Android cannot open it.
+     */
+    suspend fun importSyncedPdf(
+        file: File,
+        title: String,
+        pcFileId: String,
+        sha256: String
+    ): Result<PdfDocumentEntity> = withContext(Dispatchers.IO) {
+        // PC names can be longer than a file name on Android may be.
+        val stored = PdfEngine.uniquePdfFile(context, title.take(MAX_SYNCED_FILE_NAME))
+        var thumbnail: String? = null
+        var added = false
+        try {
+            copyToDisk(file, stored)
+            val info = PdfEngine.inspectLocalPdf(context, stored, title)
+            thumbnail = info?.thumbnailPath
+            if (info == null || info.pageCount == 0) throw UnreadablePdfException()
+            val entity = PdfDocumentEntity(
+                title = title,
+                uriString = stored.absolutePath,
+                isLocalFile = true,
+                fileSizeBytes = info.fileSizeBytes,
+                pageCount = info.pageCount,
+                sourceType = PdfSourceType.IMPORTED.name,
+                thumbnailPath = info.thumbnailPath
+            )
+            val fingerprint = pdfFingerprint(stored, emptyList(), locked = false)
+            // A cancellation must not delete the file of a document that is already in the library.
+            val id = withContext(NonCancellable) {
+                syncDao.insertFromPc(entity, fingerprint, pcFileId, sha256).also { added = true }
+            }
+            Result.success(entity.copy(id = id))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            if (!added) {
+                stored.delete()
+                thumbnail?.let { File(it).delete() }
+            }
+        }
+    }
+
+    private fun copyToDisk(source: File, target: File) {
+        source.inputStream().use { input ->
+            target.outputStream().use { output ->
+                input.copyTo(output)
+                output.fd.sync()
+            }
+        }
+    }
+
+    /**
+     * Swaps the stored file of a document for [newFile] in one step, so that a reader that has it open
+     * keeps the old one and a crash leaves either. Annotations stay as they are. Fails with
+     * [UnreadablePdfException], changing nothing, if Android cannot open the new file.
+     */
+    suspend fun replaceDocumentFile(docId: Long, newFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val doc = dao.getDocumentById(docId) ?: throw IOException("The document is gone")
+            val info = PdfEngine.inspectLocalPdf(context, newFile)
+            if (info == null || info.pageCount == 0) throw UnreadablePdfException()
+            val target = File(doc.uriString)
+            val temp = File.createTempFile(".pc-sync-", ".part", target.parentFile)
+            try {
+                copyToDisk(newFile, temp)
+                if (!moveIntoPlace(temp, target)) throw IOException("The document could not be replaced")
+            } finally {
+                temp.delete()
+            }
+            dao.updateFileInfo(docId, info.fileSizeBytes, info.pageCount, info.thumbnailPath)
+            doc.thumbnailPath?.let { File(it).delete() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -148,7 +257,7 @@ class PdfRepository(
                 editableBody = bodyText,
                 subtitle = subtitle.trim().takeIf { it.isNotEmpty() }
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -221,7 +330,7 @@ class PdfRepository(
                         isFavorite = project.favorite,
                         lastReadPage = project.lastReadPage.toInt().coerceAtLeast(0)
                     )
-                    val id = dao.insertDocument(entity)
+                    val id = insertDocument(entity)
                     Result.success(entity.copy(id = id))
                 }
             }
@@ -262,6 +371,7 @@ class PdfRepository(
                 }
             }
         }
+        PcSyncScheduler.requestSoon(context)
     }
 
     suspend fun createScannedPdf(
@@ -286,7 +396,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.SCANNED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -297,10 +407,13 @@ class PdfRepository(
         title: String,
         pages: List<ScannedPageItem>
     ): Int = withContext(Dispatchers.IO) {
+        val saved = mutableListOf<String>()
         try {
-            PdfEngine.exportScannedImagesToGallery(context, title, pages)
+            PdfEngine.exportScannedImagesToGallery(context, title, pages, saved::add)
         } catch (e: Exception) {
             0
+        } finally {
+            registerSavedImages(saved)
         }
     }
 
@@ -356,7 +469,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.IMAGES.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -383,7 +496,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.EDITED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -412,7 +525,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.WATERMARKED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -425,12 +538,17 @@ class PdfRepository(
         endPageOneBased: Int,
         format: ExportImageFormat
     ): Result<Int> = withContext(Dispatchers.IO) {
+        val saved = mutableListOf<String>()
         try {
-            val count = PdfEngine.exportPdfToGalleryImages(context, sourceDoc, startPageOneBased, endPageOneBased, format)
+            val count = PdfEngine.exportPdfToGalleryImages(
+                context, sourceDoc, startPageOneBased, endPageOneBased, format, saved::add
+            )
             if (count > 0) Result.success(count)
             else Result.failure(IllegalStateException("Could not export pages as images."))
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            registerSavedImages(saved)
         }
     }
 
@@ -455,7 +573,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.MERGED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -482,7 +600,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.N_UP.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -510,7 +628,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.EXTRACTED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -536,7 +654,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.EDITED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -579,7 +697,7 @@ class PdfRepository(
                 folderId = sourceDoc.folderId,
                 tags = sourceDoc.tags
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -608,7 +726,7 @@ class PdfRepository(
                 folderId = sourceDoc.folderId,
                 tags = sourceDoc.tags
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -653,7 +771,7 @@ class PdfRepository(
                 folderId = sourceDoc.folderId,
                 tags = sourceDoc.tags
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -687,7 +805,7 @@ class PdfRepository(
                 folderId = sourceDoc.folderId,
                 tags = sourceDoc.tags
             )
-            val id = dao.insertDocument(entity)
+            val id = insertDocument(entity)
             Result.success(entity.copy(id = id))
         } catch (e: Exception) {
             Result.failure(e)
@@ -719,7 +837,7 @@ class PdfRepository(
                     sourceType = PdfSourceType.CREATED.name,
                     thumbnailPath = info.thumbnailPath
                 )
-                val id = dao.insertDocument(entity)
+                val id = insertDocument(entity)
                 Result.success(entity.copy(id = id))
             } catch (e: Exception) {
                 Result.failure(e)
@@ -741,6 +859,7 @@ class PdfRepository(
                 lockHash = hash,
                 protectedExportPath = encryptedFile.absolutePath
             )
+            PcSyncScheduler.requestSoon(context)
             Result.success(
                 sourceDoc.copy(
                     isLocked = true,
@@ -756,6 +875,7 @@ class PdfRepository(
     suspend fun removeDocumentLock(doc: PdfDocumentEntity) = withContext(Dispatchers.IO) {
         doc.protectedExportPath?.let { path -> runCatching { File(path).delete() } }
         dao.updateDocumentLock(id = doc.id, isLocked = false, lockHash = null, protectedExportPath = null)
+        PcSyncScheduler.requestSoon(context)
     }
 
     fun verifyDocumentPassword(doc: PdfDocumentEntity, password: String): Boolean =
@@ -806,7 +926,10 @@ class PdfRepository(
 
     suspend fun renameDocument(documentId: Long, newTitle: String) = withContext(Dispatchers.IO) {
         val trimmed = newTitle.trim()
-        if (trimmed.isNotEmpty()) dao.updateTitle(documentId, trimmed)
+        if (trimmed.isNotEmpty()) {
+            dao.updateTitle(documentId, trimmed)
+            PcSyncScheduler.requestSoon(context)
+        }
     }
 
     /** Stores OCR'd (or any other extracted) text so the document becomes searchable by content. */
@@ -871,5 +994,10 @@ class PdfRepository(
                     )
                 )
             }
+            PcSyncScheduler.requestSoon(context)
         }
+
+    private companion object {
+        const val MAX_SYNCED_FILE_NAME = 60
+    }
 }

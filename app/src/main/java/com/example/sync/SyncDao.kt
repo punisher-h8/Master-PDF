@@ -1,8 +1,11 @@
 package com.example.sync
 
 import androidx.room.Dao
+import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
+import com.example.data.PdfDocumentEntity
 
 @Dao
 interface SyncDao {
@@ -19,8 +22,38 @@ interface SyncDao {
     @Upsert
     suspend fun upsert(item: SyncItemEntity)
 
-    @Query("DELETE FROM sync_items")
-    suspend fun clear()
+    /** Stores [change] applied to the row with this key, or to a new PENDING one. */
+    suspend fun edit(kind: String, localKey: String, change: (SyncItemEntity) -> SyncItemEntity = { it }) {
+        val row = find(kind, localKey) ?: SyncItemEntity(
+            kind = kind, localKey = localKey, fingerprint = null, sentSha256 = null, state = "PENDING"
+        )
+        upsert(change(row).copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    @Insert
+    suspend fun insertDocument(document: PdfDocumentEntity): Long
+
+    /**
+     * Adds a document that came from the PC together with the rows that keep it from being sent back
+     * or imported twice, so that neither a crash nor another pass ever sees one without the others.
+     */
+    @Transaction
+    suspend fun insertFromPc(document: PdfDocumentEntity, fingerprint: String, pcFileId: String, sha256: String): Long {
+        val id = insertDocument(document)
+        edit("PDF", id.toString()) { it.copy(state = "FROM_PC", fingerprint = fingerprint, sentSha256 = sha256) }
+        edit("PC_PDF", pcFileId) { it.copy(state = "SYNCED", sentSha256 = sha256, linkedDocId = id) }
+        return id
+    }
+
+    @Query("DELETE FROM sync_items WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    /**
+     * Forgets what this phone sent. What came from the PC stays known, so that it is neither
+     * imported again nor sent back after linking again.
+     */
+    @Query("DELETE FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state != 'FROM_PC'")
+    suspend fun forgetPhoneItems()
 
     @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'PENDING'")
     suspend fun pendingCount(): Int

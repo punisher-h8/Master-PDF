@@ -22,7 +22,7 @@ data class ProbeOrder(val likely: List<PcEndpoint>, val otherPorts: List<PcEndpo
 /** Finds the paired PC again after its address or port has changed. */
 object PcDiscovery {
     private const val SERVICE_TYPE = "_masterpdfsync._tcp"
-    private const val FINGERPRINT_PREFIX_LENGTH = 16
+    internal const val FINGERPRINT_PREFIX_LENGTH = 16
     private const val RESOLVE_RETRY_MS = 200L
 
     // The PC takes the first of these that is free each time it starts.

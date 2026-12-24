@@ -17,6 +17,7 @@ data class SyncItemEntity(
     val sentSha256: String?,
     /** `BASELINE`, `PENDING`, `SYNCED` or `FROM_PC`. */
     val state: String,
+    /** The document a PC_PDF became. Null if the PC's version could not be read, so nothing was imported. */
     val linkedDocId: Long? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )

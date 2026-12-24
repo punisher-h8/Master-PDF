@@ -42,11 +42,36 @@ internal const val STATUS_READ_TIMEOUT_MS = 3_000
 
 /** Makes the unconnected connection for a URL, pinned fingerprint and network. */
 internal typealias Connector = (URL, String, Network?) -> HttpsURLConnection
-private const val MAX_BYTES = 500L * 1024 * 1024
+
+/** The largest file the PC takes. Larger ones are not fetched from it either. */
+internal const val MAX_BYTES = 500L * 1024 * 1024
 
 // What can stand in a URL path segment as it is. The PC limits item keys to 200 characters.
 private val SAFE_SEGMENT = Regex("[A-Za-z0-9._~-]{1,200}")
 private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
+
+/** What the sync engine asks of the PC. */
+interface PcSyncApi {
+    suspend fun checkStatus(): PcStatus
+
+    /**
+     * [kind] is "pdf" or "image". Anything the PC would refuse is REJECTED without connecting.
+     * Throws IOException when the PC cannot be reached or fails; the upload can be tried again.
+     */
+    suspend fun upload(kind: String, itemKey: String, title: String, sha256: String, file: File): UploadResult
+
+    /** Throws [PcUnauthorizedException] if the link was removed, IOException on any other failure. */
+    suspend fun listPcFiles(): List<PcFile>
+
+    /**
+     * Writes the file to [target], replacing it only once everything has arrived. Returns false and
+     * leaves [target] as it was on failure.
+     */
+    suspend fun download(fileId: String, target: File, expectedSha256: String? = null): Boolean
+
+    /** Asks the PC to forget this phone. Best effort: an unreachable PC is not an error. */
+    suspend fun unpair()
+}
 
 /**
  * The PC's HTTPS API (`SyncServer` on the PC side), at one of its endpoints. Pass a [context] so
@@ -59,14 +84,13 @@ class PcSyncClient internal constructor(
     private val connectTimeoutMs: Int,
     private val readTimeoutMs: Int,
     private val connector: Connector = ::pinnedConnection
-) {
+) : PcSyncApi {
     constructor(link: PcLink, endpoint: PcEndpoint, context: Context? = null) :
         this(link, endpoint, context, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
 
-
     suspend fun status(): Boolean = checkStatus() == PcStatus.OK
 
-    suspend fun checkStatus(): PcStatus = try {
+    override suspend fun checkStatus(): PcStatus = try {
         request("GET", "/v1/status", configure = {
             readTimeout = minOf(readTimeoutMs, STATUS_READ_TIMEOUT_MS)
         }) { connection ->
@@ -80,11 +104,7 @@ class PcSyncClient internal constructor(
         PcStatus.UNREACHABLE
     }
 
-    /**
-     * [kind] is "pdf" or "image". Anything the PC would refuse is REJECTED without connecting.
-     * Throws IOException when the PC cannot be reached or fails; the upload can be tried again.
-     */
-    suspend fun upload(kind: String, itemKey: String, title: String, sha256: String, file: File): UploadResult {
+    override suspend fun upload(kind: String, itemKey: String, title: String, sha256: String, file: File): UploadResult {
         val length = file.length()
         if ((kind != "pdf" && kind != "image") || !isSafeSegment(itemKey) || title.isEmpty() ||
             !SHA256_HEX.matches(sha256) || length > MAX_BYTES
@@ -122,8 +142,7 @@ class PcSyncClient internal constructor(
         }
     }
 
-    /** Throws [PcUnauthorizedException] if the link was removed, IOException on any other failure. */
-    suspend fun listPcFiles(): List<PcFile> = request("GET", "/v1/files?origin=pc") { connection ->
+    override suspend fun listPcFiles(): List<PcFile> = request("GET", "/v1/files?origin=pc") { connection ->
         when (val code = connection.responseCode) {
             200 -> json {
                 val files = JSONArray(connection.text())
@@ -140,11 +159,7 @@ class PcSyncClient internal constructor(
         }
     }
 
-    /**
-     * Writes the file to [target], replacing it only once everything has arrived. Returns false and
-     * leaves [target] as it was on failure.
-     */
-    suspend fun download(fileId: String, target: File, expectedSha256: String? = null): Boolean {
+    override suspend fun download(fileId: String, target: File, expectedSha256: String?): Boolean {
         if (!isSafeSegment(fileId)) return false
         return try {
             request("GET", "/v1/files/$fileId/content", configure = {
@@ -188,8 +203,7 @@ class PcSyncClient internal constructor(
         }
     }
 
-    /** Asks the PC to forget this phone. Best effort: an unreachable PC is not an error. */
-    suspend fun unpair() {
+    override suspend fun unpair() {
         try {
             request("DELETE", "/v1/pair") { it.responseCode }
         } catch (e: IOException) {

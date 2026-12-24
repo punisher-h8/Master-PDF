@@ -45,6 +45,14 @@ class FolioDatabaseMigrationTest {
                 listOf("7|0|strokes"),
                 rows("SELECT documentId, pageIndex, strokesPayload FROM pdf_annotations")
             )
+            assertEquals(
+                listOf("3|7|0|Start|note"),
+                rows("SELECT id, documentId, pageIndex, label, note FROM pdf_bookmarks")
+            )
+            assertEquals(
+                listOf("4|Mine|signature strokes"),
+                rows("SELECT id, name, strokesPayload FROM saved_signatures")
+            )
 
             val dao = database.syncDao()
             assertEquals(emptyList<SyncItemEntity>(), dao.all())
@@ -62,8 +70,10 @@ class FolioDatabaseMigrationTest {
             assertEquals(3, dao.all().size)
             assertEquals(1, dao.pendingCount())
 
-            dao.clear()
-            assertEquals(emptyList<SyncItemEntity>(), dao.all())
+            // Unlinking forgets what the phone sent, not what came from the PC.
+            dao.upsert(SyncItemEntity(kind = "PDF", localKey = "8", fingerprint = "f", sentSha256 = "s", state = "FROM_PC"))
+            dao.forgetPhoneItems()
+            assertEquals(setOf("PC_PDF" to "x", "PDF" to "8"), dao.all().map { it.kind to it.localKey }.toSet())
         } finally {
             database.close()
         }
@@ -84,6 +94,14 @@ class FolioDatabaseMigrationTest {
             db.execSQL(
                 "INSERT INTO pdf_annotations (documentId, pageIndex, strokesPayload, updatedAt) " +
                     "VALUES (7, 0, 'strokes', 1)"
+            )
+            db.execSQL(
+                "INSERT INTO pdf_bookmarks (id, documentId, pageIndex, label, note, createdAt) " +
+                    "VALUES (3, 7, 0, 'Start', 'note', 1)"
+            )
+            db.execSQL(
+                "INSERT INTO saved_signatures (id, name, strokesPayload, createdAt) " +
+                    "VALUES (4, 'Mine', 'signature strokes', 1)"
             )
             db.version = 5
         }

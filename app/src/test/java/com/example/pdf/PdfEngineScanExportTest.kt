@@ -53,7 +53,7 @@ class PdfEngineScanExportTest {
     fun `gallery export saves one image per readable page in order`() {
         val pages = listOf(goodPage("g1"), goodPage("g2"), goodPage("g3"))
         val names = mutableListOf<String>()
-        val n = PdfEngine.exportScannedImagesToGallery(context, "T", pages) { _, name -> names.add(name); true }
+        val n = PdfEngine.exportScannedImagesToGallery(context, "T", pages) { _, name -> names.add(name); name }
         assertEquals(3, n)
         assertEquals(listOf("T_1.jpg", "T_2.jpg", "T_3.jpg"), names)
     }
@@ -62,7 +62,7 @@ class PdfEngineScanExportTest {
     fun `gallery export skips unreadable pages and numbers without gaps`() {
         val pages = listOf(goodPage("s1"), badPage(), goodPage("s2"))
         val names = mutableListOf<String>()
-        val n = PdfEngine.exportScannedImagesToGallery(context, "T", pages) { _, name -> names.add(name); true }
+        val n = PdfEngine.exportScannedImagesToGallery(context, "T", pages) { _, name -> names.add(name); name }
         assertEquals(2, n)
         assertEquals(listOf("T_1.jpg", "T_2.jpg"), names)
     }
@@ -72,16 +72,27 @@ class PdfEngineScanExportTest {
         val pages = listOf(goodPage("t1"), goodPage("t2"), goodPage("t3"))
         val n = PdfEngine.exportScannedImagesToGallery(context, "T", pages) { _, name ->
             if (name == "T_2.jpg") throw IllegalStateException("boom")
-            true
+            name
         }
         assertEquals(2, n)
+    }
+
+    @Test
+    fun `gallery export reports the key of every image that was saved`() {
+        val pages = listOf(goodPage("k1"), goodPage("k2"), goodPage("k3"))
+        val keys = mutableListOf<String>()
+        val n = PdfEngine.exportScannedImagesToGallery(context, "T", pages, onImageSaved = { keys.add(it) }) { _, name ->
+            if (name == "T_2.jpg") null else "key of $name"
+        }
+        assertEquals(2, n)
+        assertEquals(listOf("key of T_1.jpg", "key of T_3.jpg"), keys)
     }
 
     @Test
     fun `gallery export returns zero when every page is unreadable`() {
         val names = mutableListOf<String>()
         val n = PdfEngine.exportScannedImagesToGallery(context, "T", listOf(badPage(), badPage())) { _, name ->
-            names.add(name); true
+            names.add(name); name
         }
         assertEquals(0, n)
         assertTrue(names.isEmpty())
