@@ -156,7 +156,6 @@ internal sealed class MainForm : Form
         {
             var name = Caption(Ink);
             name.Text = device.Name;
-            name.UseMnemonic = false;
             name.TextAlign = ContentAlignment.MiddleLeft;
             var unlink = Flat(UiText.Unlink);
             unlink.Click += (_, _) => UnlinkRequested?.Invoke(device.DeviceId);
@@ -214,6 +213,7 @@ internal sealed class MainForm : Form
         var label = new Label
         {
             AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, ForeColor = color,
+            UseMnemonic = false, // Device names and error texts may contain "&".
             TextAlign = ContentAlignment.TopCenter, Margin = new Padding(0, 4, 0, 4),
         };
         if (background is { } back)

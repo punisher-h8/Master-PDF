@@ -43,11 +43,22 @@ internal static class Program
         var damaged = StateRecovery.Run(paths);
 
         // With other folders (a test run) the user's startup setting is not touched.
-        if (!redirected && (firstRun || Autostart.IsEnabled))
-            Autostart.Set(true); // Also follows the exe if it was moved.
+        if (!redirected) TryAutostart(firstRun);
 
-        using var context = new TrayContext(paths, !redirected, damaged.Count > 0, show);
+        using var context = new TrayContext(paths, !redirected, damaged, show);
         Application.Run(context);
+    }
+
+    private static void TryAutostart(bool firstRun)
+    {
+        try
+        {
+            if (firstRun || Autostart.IsEnabled) Autostart.Set(true); // Also follows the exe if it was moved.
+        }
+        catch (Exception)
+        {
+            // The app works without it, and the checkbox shows that it is off.
+        }
     }
 
     // --state-dir and --files-dir replace the two folders. Anything else is refused: a mistyped option

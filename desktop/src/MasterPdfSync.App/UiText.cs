@@ -45,12 +45,29 @@ internal static class UiText
         "تعذّر تشغيل المزامنة: المنافذ من 53317 إلى 53327 غير متاحة. أغلق البرنامج الذي يستعملها ثم اختر «استئناف المزامنة» من أيقونة البرنامج.",
         "Sync could not start: ports 53317 to 53327 are not available. Close the program using them, then choose \"Resume sync\" from the tray icon.");
     public static string SyncFailed => T("تعذّر تشغيل المزامنة:", "Sync could not start:");
-    public static string Recovered => T(
-        "تعذّرت قراءة بعض بيانات البرنامج المحفوظة، فبدأ من جديد (حُفظت نسخة من الملف التالف). اربط هواتفك مرة أخرى.",
-        "Some of the app's saved data could not be read, so it started fresh (a copy of the damaged file was kept). Link your phones again.");
+    /// <summary>What to say after damaged state files were set aside.</summary>
+    public static string RecoveryNotice(IReadOnlyList<string> damaged) =>
+        damaged.Contains("cert.bin") || damaged.Contains("devices.json")
+            ? T("تعذّرت قراءة بعض بيانات البرنامج المحفوظة، فبدأ من جديد (حُفظت نسخة من الملف التالف). اربط هواتفك مرة أخرى.",
+                "Some of the app's saved data could not be read, so it started fresh (a copy of the damaged file was kept). Link your phones again.")
+            : T("تعذّرت قراءة سجل المزامنة، فأُعيد بناؤه (حُفظت نسخة من الملف التالف). هواتفك ما زالت مرتبطة.",
+                "The sync record could not be read, so it was rebuilt (a copy of the damaged file was kept). Your phones are still linked.");
 
-    public static string OneFileArrived => T("وصل ملف واحد من {0}", "1 file arrived from {0}");
-    public static string FilesArrived => T("وصل {0} ملفات من {1}", "{0} files arrived from {1}");
+    /// <summary>The balloon for files that arrived. In Arabic the wording follows the number.</summary>
+    public static string Arrived(int count, string from)
+    {
+        if (count == 1) return string.Format(T("وصل ملف واحد من {0}", "1 file arrived from {0}"), from);
+        if (count == 2 && Arabic) return $"وصل ملفان من {from}";
+        var arabic = (count % 100) switch
+        {
+            >= 3 and <= 10 => "وصلت {0} ملفات من {1}",
+            >= 11 => "وصل {0} ملفًا من {1}",
+            _ => "وصل {0} ملف من {1}",
+        };
+        return string.Format(T(arabic, "{0} files arrived from {1}"), count, from);
+    }
+
+    public static string UnknownPhone => T("هاتف", "a phone");
     public static string ListSeparator => T("، ", ", ");
 
     public static string ActionFailed => T("تعذّر تنفيذ العملية:", "That did not work:");
