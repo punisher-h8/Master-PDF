@@ -84,6 +84,15 @@ object PdfEngine {
         return candidate
     }
 
+    /**
+     * A file for a document from the PC. The name is random and never comes from a title: a free name
+     * found by [uniquePdfFile] can already be taken by an import that has not written it yet.
+     */
+    internal fun syncedPdfFile(context: Context): File =
+        File(ensureDir(context, "pdfs"), "$SYNCED_FILE_PREFIX${UUID.randomUUID()}.pdf")
+
+    private const val SYNCED_FILE_PREFIX = "pc-"
+
     fun createCameraCaptureUri(context: Context): Uri {
         val dir = File(context.cacheDir, "camera_scans").apply { if (!exists()) mkdirs() }
         val file = File(dir, "scan_${System.currentTimeMillis()}.jpg")
@@ -1756,13 +1765,19 @@ object PdfEngine {
         }
     }
 
+    /** The name an app that receives [doc] sees: the stored one, unless that means nothing to the user. */
+    internal fun sharedFileName(doc: PdfDocumentEntity): String {
+        val stored = File(doc.uriString).name
+        return if (stored.startsWith(SYNCED_FILE_PREFIX)) "${sanitizeFileName(doc.title)}.pdf" else stored
+    }
+
     fun getShareableUri(context: Context, doc: PdfDocumentEntity): Uri? {
         return try {
             val authority = "${context.packageName}.fileprovider"
             if (doc.isLocalFile) {
                 val file = File(doc.uriString)
                 if (!file.exists()) return null
-                FileProvider.getUriForFile(context, authority, file)
+                FileProvider.getUriForFile(context, authority, file, sharedFileName(doc))
             } else {
                 val cacheDir = File(context.cacheDir, "shared_pdfs").apply { if (!exists()) mkdirs() }
                 val tempFile = File(cacheDir, "${sanitizeFileName(doc.title)}.pdf")

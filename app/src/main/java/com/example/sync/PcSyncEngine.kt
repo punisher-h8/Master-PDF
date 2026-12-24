@@ -61,6 +61,7 @@ class PcSyncEngine internal constructor(
     suspend fun runOnce(): SyncOutcome = withContext(Dispatchers.IO) {
         passes.withLock {
             content.clearCache()
+            repository.deleteStagingFiles()
             val link = prefs.pcLinkFlow.first()?.takeIf { it.enabled }
                 ?: return@withLock outcome(Progress(), reachable = false)
             val planned = markPending()

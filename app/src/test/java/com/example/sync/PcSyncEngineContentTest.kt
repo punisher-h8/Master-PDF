@@ -6,7 +6,6 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.cloud.CloudFileStorage
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.NormalizedPoint
@@ -17,9 +16,6 @@ import com.example.data.PdfRepository
 import com.example.data.PdfSourceType
 import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
-import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
-import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -41,7 +37,7 @@ import java.io.File
 import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], shadows = [ShadowPdfReader::class])
+@Config(sdk = [36], shadows = [ShadowPdfReader::class, ShadowPdfReader.ShadowPage::class])
 class PcSyncEngineContentTest {
 
     @get:Rule
@@ -65,13 +61,8 @@ class PcSyncEngineContentTest {
 
     @Before
     fun setUp() = runBlocking {
-        val firebase = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(
-            context,
-            FirebaseOptions.Builder().setApplicationId("1:1:android:1").setApiKey("k").setProjectId("p")
-                .setStorageBucket("b").build()
-        )
         database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
-        repository = PdfRepository(context, dao, CloudFileStorage(FirebaseStorage.getInstance(firebase)), syncDao)
+        repository = PdfRepository(context, dao, fakeCloudStorage(context), syncDao)
         engine = PcSyncEngine(
             context, repository, dao, syncDao, prefs,
             clientFactory = { _, _ -> pc },
@@ -242,7 +233,7 @@ class PcSyncEngineContentTest {
         assertEquals(1, engine.runOnce().downloaded)
         val replaced = documents().single()
         assertEquals("%PDF2 second, longer", File(doc.uriString).readText())
-        assertEquals(doc.copy(fileSizeBytes = 20, pageCount = 2), replaced)
+        assertEquals(doc.copy(fileSizeBytes = 20, pageCount = 2, thumbnailPath = replaced.thumbnailPath), replaced)
         assertEquals(1, dao.getAnnotationsForDocument(doc.id).size)
         assertEquals(engine.collectLocalItems().single().fingerprint, syncDao.find("PDF", doc.id.toString())!!.fingerprint)
         assertEquals(0, engine.runOnce().downloaded)
@@ -350,6 +341,16 @@ class PcSyncEngineContentTest {
         val doc = documents().single()
         assertEquals(longName, doc.title)
         assertTrue(File(doc.uriString).name.toByteArray().size < 255)
+    }
+
+    @Test
+    fun stagingFilesLeftByACrash_areRemoved() = runBlocking {
+        val library = File(context.filesDir, "pdfs").apply { mkdirs() }
+        val left = File(library, ".pc-sync-123.part").apply { writeText("half") }
+        val other = File(library, "Mine.part").apply { writeText("x") }
+        engine.runOnce()
+        assertFalse(left.exists())
+        assertTrue(other.exists())
     }
 
     // Pairing

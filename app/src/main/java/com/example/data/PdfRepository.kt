@@ -40,6 +40,9 @@ import java.util.concurrent.TimeUnit
 /** Android cannot open the PDF: it is damaged or needs a password. */
 class UnreadablePdfException : Exception("The PDF cannot be read")
 
+/** The document is locked with a password, and its protected copy cannot be made again without it. */
+class DocumentLockedException : Exception("The document is locked")
+
 class PdfRepository(
     private val context: Context,
     private val dao: PdfDao,
@@ -159,8 +162,7 @@ class PdfRepository(
         pcFileId: String,
         sha256: String
     ): Result<PdfDocumentEntity> = withContext(Dispatchers.IO) {
-        // PC names can be longer than a file name on Android may be.
-        val stored = PdfEngine.uniquePdfFile(context, title.take(MAX_SYNCED_FILE_NAME))
+        val stored = PdfEngine.syncedPdfFile(context)
         var thumbnail: String? = null
         var added = false
         try {
@@ -195,6 +197,14 @@ class PdfRepository(
         }
     }
 
+    /** Removes what a [replaceDocumentFile] that was cut short left behind. Not while one is running. */
+    fun deleteStagingFiles() {
+        libraryFolder().listFiles { file -> file.name.startsWith(STAGING_PREFIX) && file.name.endsWith(STAGING_SUFFIX) }
+            ?.forEach { it.delete() }
+    }
+
+    private fun libraryFolder() = File(context.filesDir, "pdfs").apply { mkdirs() }
+
     private fun copyToDisk(source: File, target: File) {
         source.inputStream().use { input ->
             target.outputStream().use { output ->
@@ -207,28 +217,43 @@ class PdfRepository(
     /**
      * Swaps the stored file of a document for [newFile] in one step, so that a reader that has it open
      * keeps the old one and a crash leaves either. Annotations stay as they are. Fails with
-     * [UnreadablePdfException], changing nothing, if Android cannot open the new file.
+     * [UnreadablePdfException] if Android cannot open the new file and [DocumentLockedException] if the
+     * document is locked. A failure changes nothing.
      */
-    suspend fun replaceDocumentFile(docId: Long, newFile: File): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun replaceDocumentFile(
+        docId: Long,
+        newFile: File,
+        move: (File, File) -> Boolean = { from, to -> moveIntoPlace(from, to) }
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        var newThumbnail: String? = null
         try {
-            val doc = dao.getDocumentById(docId) ?: throw IOException("The document is gone")
             val info = PdfEngine.inspectLocalPdf(context, newFile)
+            newThumbnail = info?.thumbnailPath
             if (info == null || info.pageCount == 0) throw UnreadablePdfException()
-            val target = File(doc.uriString)
-            val temp = File.createTempFile(".pc-sync-", ".part", target.parentFile)
+            val temp = File.createTempFile(STAGING_PREFIX, STAGING_SUFFIX, libraryFolder())
+            val doc: PdfDocumentEntity
             try {
                 copyToDisk(newFile, temp)
-                if (!moveIntoPlace(temp, target)) throw IOException("The document could not be replaced")
+                // Read only now: the user may have locked or deleted it while the file was being copied.
+                doc = dao.getDocumentById(docId) ?: throw IOException("The document is gone")
+                if (doc.isLocked) throw DocumentLockedException()
+                if (!move(temp, File(doc.uriString))) throw IOException("The document could not be replaced")
             } finally {
                 temp.delete()
             }
-            dao.updateFileInfo(docId, info.fileSizeBytes, info.pageCount, info.thumbnailPath)
+            // The file is new by now, so a cancellation must not leave the old details with it.
+            withContext(NonCancellable) {
+                dao.updateFileInfo(docId, info.fileSizeBytes, info.pageCount, info.thumbnailPath)
+                newThumbnail = null
+            }
             doc.thumbnailPath?.let { File(it).delete() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            newThumbnail?.let { File(it).delete() }
         }
     }
 
@@ -998,6 +1023,7 @@ class PdfRepository(
         }
 
     private companion object {
-        const val MAX_SYNCED_FILE_NAME = 60
+        const val STAGING_PREFIX = ".pc-sync-"
+        const val STAGING_SUFFIX = ".part"
     }
 }
