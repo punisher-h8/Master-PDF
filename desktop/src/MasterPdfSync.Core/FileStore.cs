@@ -7,15 +7,27 @@ public enum ItemKind { Pdf, Image }
 public enum ReceiveResult { Saved, Unchanged, HashMismatch, TooLarge, Busy }
 
 /// <summary>Writes the files phones send and lists the files the PC offers. Safe to use from several threads.</summary>
-public class FileStore(SyncPaths paths, FileRegistry registry)
+public class FileStore
 {
     private const long MaxBytes = 500L * 1024 * 1024;
     private const string PcOrigin = "pc";
     private const string PcCopyMark = " (نسخة الكمبيوتر)";
+    private const string StagingExtension = ".mpsync-tmp";
+
+    private readonly SyncPaths _paths;
+    private readonly FileRegistry _registry;
 
     // Held while the folder and the registry are changed or compared, so two uploads cannot pick the same
     // name and a listing never sees a phone file before it is registered.
     private readonly Lock _gate = new();
+
+    public FileStore(SyncPaths paths, FileRegistry registry)
+    {
+        _paths = paths;
+        _registry = registry;
+        DeleteLeftovers(_paths.FilesDir);
+        DeleteLeftovers(_paths.ImagesDir);
+    }
 
     /// <summary>A phone file was written: deviceId and path relative to the files folder.</summary>
     public event Action<string, string>? Received;
@@ -25,9 +37,10 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
     {
         if (contentLength > MaxBytes) return ReceiveResult.TooLarge;
 
-        var tempDir = Path.Combine(paths.StateDir, "tmp");
-        Directory.CreateDirectory(tempDir);
-        var temp = Path.Combine(tempDir, Guid.NewGuid().ToString("N"));
+        // Staged beside the target, so the final move is a rename even when Documents is on another drive.
+        var folder = kind == ItemKind.Pdf ? _paths.FilesDir : _paths.ImagesDir;
+        Directory.CreateDirectory(folder);
+        var temp = Path.Combine(folder, $".{Guid.NewGuid():N}{StagingExtension}");
         try
         {
             var sha = await CopyAndHashAsync(body, temp, ct);
@@ -51,10 +64,10 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
         lock (_gate)
         {
             // Entries whose file is gone are dropped, whoever they came from.
-            var kept = registry.All().Where(e => File.Exists(FullPath(e.RelativePath))).ToList();
+            var kept = _registry.All().Where(e => File.Exists(FullPath(e.RelativePath))).ToList();
             var listed = new List<RegistryEntry>();
-            Directory.CreateDirectory(paths.FilesDir);
-            foreach (var file in new DirectoryInfo(paths.FilesDir).EnumerateFiles("*.pdf"))
+            Directory.CreateDirectory(_paths.FilesDir);
+            foreach (var file in new DirectoryInfo(_paths.FilesDir).EnumerateFiles("*.pdf"))
             {
                 var index = kept.FindIndex(e => e.RelativePath.Equals(file.Name, StringComparison.OrdinalIgnoreCase));
                 var entry = index < 0 ? null : kept[index];
@@ -71,7 +84,7 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
                 }
                 listed.Add(entry);
             }
-            registry.ReplaceAll(kept);
+            _registry.ReplaceAll(kept);
             return listed;
         }
     }
@@ -79,7 +92,7 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
     /// <summary>Returns null if there is no PC file with that id.</summary>
     public Stream? OpenPcFile(string fileId)
     {
-        var entry = registry.All().FirstOrDefault(e => e.FileId == fileId && e.Origin == PcOrigin);
+        var entry = _registry.All().FirstOrDefault(e => e.FileId == fileId && e.Origin == PcOrigin);
         if (entry is null) return null;
         try
         {
@@ -97,6 +110,7 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await using var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        File.SetAttributes(temp, FileAttributes.Hidden);
         var buffer = new byte[81920];
         long total = 0;
         int read;
@@ -115,11 +129,10 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
     private (ReceiveResult, string relativePath) Commit(string temp, string sha, string deviceId, ItemKind kind,
         string itemKey, string title)
     {
-        var entry = registry.All().FirstOrDefault(e => e.Origin == deviceId && e.OwnerItemKey == itemKey
+        var entry = _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.OwnerItemKey == itemKey
             && KindOf(e) == kind);
         var relativePath = entry?.RelativePath ?? FreePath(kind, title);
         var target = FullPath(relativePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
 
         var result = ReceiveResult.Saved;
         try
@@ -130,7 +143,11 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
                 if (HashFile(target) == sha) result = ReceiveResult.Unchanged;
                 else if (!Matches(onDisk, entry)) File.Move(target, FreePcCopyPath(target));
             }
-            if (result == ReceiveResult.Saved) File.Move(temp, target, overwrite: true);
+            if (result == ReceiveResult.Saved)
+            {
+                File.SetAttributes(temp, FileAttributes.Normal); // The hidden flag would move with the file.
+                File.Move(temp, target, overwrite: true);
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -139,7 +156,7 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
         }
 
         var written = new FileInfo(target);
-        registry.Put(new RegistryEntry(entry?.FileId ?? NewId(), relativePath, deviceId, itemKey, sha,
+        _registry.Put(new RegistryEntry(entry?.FileId ?? NewId(), relativePath, deviceId, itemKey, sha,
             written.Length, written.LastWriteTimeUtc));
         return (result, relativePath);
     }
@@ -147,10 +164,13 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
     private string FreePath(ItemKind kind, string title)
     {
         var (folder, name) = kind == ItemKind.Pdf
-            ? ("", FileNameSanitizer.Sanitize(title, ".pdf"))
+            ? ("", PdfName(title))
             : ("Images", ImageName(title));
-        return Path.Combine(folder, FreeName(Path.Combine(paths.FilesDir, folder), name));
+        return Path.Combine(folder, FreeName(Path.Combine(_paths.FilesDir, folder), name));
     }
+
+    private static string PdfName(string title) => FileNameSanitizer.Sanitize(
+        title.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? title[..^4] : title, ".pdf");
 
     private static string ImageName(string displayName)
     {
@@ -176,7 +196,24 @@ public class FileStore(SyncPaths paths, FileRegistry registry)
         return candidate;
     }
 
-    private string FullPath(string relativePath) => Path.Combine(paths.FilesDir, relativePath);
+    // Staging files that an earlier run did not get to remove.
+    private static void DeleteLeftovers(string directory)
+    {
+        if (!Directory.Exists(directory)) return;
+        foreach (var file in Directory.GetFiles(directory, "*" + StagingExtension, new EnumerationOptions { AttributesToSkip = 0 }))
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Held by another program; the next start tries again.
+            }
+        }
+    }
+
+    private string FullPath(string relativePath) => Path.Combine(_paths.FilesDir, relativePath);
 
     // PDFs sit in the files folder itself, images in its subfolder.
     private static ItemKind KindOf(RegistryEntry entry) =>

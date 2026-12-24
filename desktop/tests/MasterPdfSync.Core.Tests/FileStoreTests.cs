@@ -47,7 +47,7 @@ public sealed class FileStoreTests : IDisposable
         ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f)).Order().ToArray()
         : [];
 
-    private string[] TempFiles() => FileNames(Path.Combine(Paths.StateDir, "tmp"));
+    private string[] TempFiles() => FileNames(Paths.FilesDir).Where(f => f.EndsWith(".mpsync-tmp")).ToArray();
 
     [Fact]
     public async Task Receive_NewPdf_SavedUnderTitle()
@@ -296,6 +296,65 @@ public sealed class FileStoreTests : IDisposable
         Assert.All(results, r => Assert.Equal(ReceiveResult.Saved, r));
         Assert.Equal(20, FileNames(Paths.FilesDir).Length);
         Assert.Equal(20, new FileRegistry(Paths).All().Count);
+    }
+
+    [Theory]
+    [InlineData(ItemKind.Pdf, "")]
+    [InlineData(ItemKind.Image, "Images")]
+    public async Task Receive_StagesHiddenFileInTargetFolder(ItemKind kind, string folder)
+    {
+        var directory = Path.Combine(Paths.FilesDir, folder);
+        var during = new List<(string Name, bool Hidden)>();
+        var body = new ProbeStream(Bytes("one"), () => during.AddRange(new DirectoryInfo(directory).GetFiles()
+            .Select(f => (f.Name, f.Attributes.HasFlag(FileAttributes.Hidden)))));
+
+        await _store.ReceiveAsync("phone-a", kind, "item-1", "file", Sha(Bytes("one")), body, 3,
+            CancellationToken.None);
+
+        var (name, hidden) = during[0];
+        Assert.Matches(@"^\.[0-9a-f]{32}\.mpsync-tmp$", name);
+        Assert.True(hidden);
+        var written = Assert.Single(new DirectoryInfo(directory).GetFiles());
+        Assert.False(written.Attributes.HasFlag(FileAttributes.Hidden));
+    }
+
+    [Fact]
+    public void NewStore_DeletesLeftoverStagingFiles()
+    {
+        Directory.CreateDirectory(Paths.ImagesDir);
+        foreach (var directory in new[] { Paths.FilesDir, Paths.ImagesDir })
+        {
+            var leftover = Path.Combine(directory, ".abc.mpsync-tmp");
+            File.WriteAllText(leftover, "partial");
+            File.SetAttributes(leftover, FileAttributes.Hidden);
+        }
+        WritePcFile("mine.pdf", "mine");
+
+        NewStore();
+
+        Assert.Equal(["mine.pdf"], FileNames(Paths.FilesDir));
+    }
+
+    [Theory]
+    [InlineData("x.pdf", "x.pdf")]
+    [InlineData("x.PDF", "x.pdf")]
+    [InlineData("x.pdf.pdf", "x.pdf.pdf")]
+    public async Task Receive_PdfTitleWithExtension_IsNotDoubled(string title, string expected)
+    {
+        await Send("one", title: title);
+
+        Assert.Equal([expected], FileNames(Paths.FilesDir));
+    }
+
+    private sealed class ProbeStream(byte[] data, Action onSecondRead) : MemoryStream(data)
+    {
+        private int _reads;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (++_reads == 2) onSecondRead();
+            return base.ReadAsync(buffer, ct);
+        }
     }
 
     private class ZeroStream(long length) : Stream
