@@ -338,7 +338,9 @@ private suspend fun <T> call(
             opened.connect()
         } catch (e: SocketException) {
             // A VPN can forbid going around it, and may still let its users reach the LAN.
-            if (e is ConnectException || context == null || !isVpnActive(context)) throw e
+            ensureActive()
+            if (e is ConnectException || context == null) throw e
+            if (!isVpnActive(context) || lanNetwork(context) == null) throw e
             opened = open(null).also(current::set)
             opened.connect()
         }
