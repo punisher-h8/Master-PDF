@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -76,6 +77,31 @@ class PcDiscoveryOrderTest {
         prefs.setPcLink(null)
     }
 
+    // A server that takes the request and never answers.
+    private fun silentServer() = TestHttpsServer().apply { handler = { _, _ -> Thread.sleep(60_000) } }
+
+    @Test
+    fun statusProbe_givesUpLongBeforeATransferWould() = runBlocking {
+        silentServer().use { server ->
+            val client = PcSyncClient(server.link(), at("127.0.0.1", server.port))
+            val start = System.nanoTime()
+            assertEquals(PcStatus.UNREACHABLE, client.checkStatus())
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 10_000)
+        }
+    }
+
+    @Test
+    fun search_endsAtItsDeadline() = runBlocking {
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+        silentServer().use { server ->
+            val link = server.link().copy(lastHost = "127.0.0.1")
+            val start = System.nanoTime()
+            assertNull(PcDiscovery.findReachableEndpoint(context, link, deadlineMs = 500))
+            // The first probe alone would take longer.
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 2_500)
+        }
+    }
+
     // One test for the whole stored link: the DataStore is a process-wide singleton.
     @Test
     fun pairingPreferences_andReachableHost() = runBlocking {
@@ -83,13 +109,16 @@ class PcDiscoveryOrderTest {
         shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
         val prefs = AppPreferencesRepository(context)
         prefs.setPcLink(null)
-        prefs.setPcLastEndpoint("10.0.0.1", 53318)
+        prefs.setPcLastEndpoint("a".repeat(64), "10.0.0.1", 53318)
         assertNull(prefs.pcLinkFlow.first())
 
         TestHttpsServer().use { server ->
             server.handler = { exchange, _ -> exchange.reply(401) }
             val link = server.link()
             prefs.setPcLink(link)
+            assertEquals(link, prefs.pcLinkFlow.first())
+            // A search that ends after another PC was paired must not touch the new link.
+            prefs.setPcLastEndpoint("a".repeat(64), "10.0.0.1", 53318)
             assertEquals(link, prefs.pcLinkFlow.first())
             prefs.setPcSyncEnabled(false)
             assertEquals(false, prefs.pcLinkFlow.first()!!.enabled)

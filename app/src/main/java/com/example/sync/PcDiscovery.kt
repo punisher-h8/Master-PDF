@@ -28,7 +28,7 @@ object PcDiscovery {
     // The PC takes the first of these that is free each time it starts.
     private val PC_PORTS = 53317..53327
     private const val OTHER_PORT_CONNECT_TIMEOUT_MS = 1_000
-    private const val OTHER_PORT_READ_TIMEOUT_MS = 3_000
+    private const val SEARCH_DEADLINE_MS = 25_000L
 
     // Older Android versions fail a resolve while another one is running.
     private val resolveLock = Mutex()
@@ -96,26 +96,35 @@ object PcDiscovery {
 
     /**
      * The first endpoint where the paired PC answers, saved as the last known one. That includes a PC
-     * that no longer accepts the token: [PcSyncClient.checkStatus] tells the two apart.
+     * that no longer accepts the token: [PcSyncClient.checkStatus] tells the two apart. The search as
+     * a whole gives up after [deadlineMs].
      */
-    suspend fun findReachableEndpoint(context: Context, link: PcLink): PcEndpoint? {
+    suspend fun findReachableEndpoint(
+        context: Context,
+        link: PcLink,
+        deadlineMs: Long = SEARCH_DEADLINE_MS
+    ): PcEndpoint? {
         val app = context.applicationContext
         suspend fun answers(endpoint: PcEndpoint) =
             PcSyncClient(link, endpoint, app).checkStatus() != PcStatus.UNREACHABLE
 
         suspend fun answersQuickly(endpoint: PcEndpoint) = PcSyncClient(
-            link, endpoint, app, OTHER_PORT_CONNECT_TIMEOUT_MS, OTHER_PORT_READ_TIMEOUT_MS
+            link, endpoint, app, OTHER_PORT_CONNECT_TIMEOUT_MS, STATUS_READ_TIMEOUT_MS
         ).checkStatus() != PcStatus.UNREACHABLE
 
         // The last one usually still works, and trying it first saves the wait for discovery.
         val saved = link.lastHost?.let { PcEndpoint(it, link.port) }
-        val found = saved?.takeIf { answers(it) } ?: run {
-            val nsd = discoverNsd(app, link.fingerprintHex.take(FINGERPRINT_PREFIX_LENGTH))
-            val order = probeOrder(link.lastHost, link.port, nsd, link.qrHosts)
-            order.likely.firstOrNull { it != saved && answers(it) }
-                ?: order.otherPorts.firstOrNull { answersQuickly(it) }
+        val found = withTimeoutOrNull(deadlineMs) {
+            saved?.takeIf { answers(it) } ?: run {
+                val nsd = discoverNsd(app, link.fingerprintHex.take(FINGERPRINT_PREFIX_LENGTH))
+                val order = probeOrder(link.lastHost, link.port, nsd, link.qrHosts)
+                order.likely.firstOrNull { it != saved && answers(it) }
+                    ?: order.otherPorts.firstOrNull { answersQuickly(it) }
+            }
         }
-        if (found != null) AppPreferencesRepository(app).setPcLastEndpoint(found.host, found.port)
+        if (found != null) {
+            AppPreferencesRepository(app).setPcLastEndpoint(link.fingerprintHex, found.host, found.port)
+        }
         return found
     }
 

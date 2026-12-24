@@ -37,6 +37,9 @@ class PcUnauthorizedException : IOException("The PC removed this link")
 private const val CONNECT_TIMEOUT_MS = 4_000
 private const val READ_TIMEOUT_MS = 60_000
 
+/** A status answer needs no work on the PC, unlike a transfer that it hashes and stores. */
+internal const val STATUS_READ_TIMEOUT_MS = 3_000
+
 /** Makes the unconnected connection for a URL, pinned fingerprint and network. */
 internal typealias Connector = (URL, String, Network?) -> HttpsURLConnection
 private const val MAX_BYTES = 500L * 1024 * 1024
@@ -64,7 +67,9 @@ class PcSyncClient internal constructor(
     suspend fun status(): Boolean = checkStatus() == PcStatus.OK
 
     suspend fun checkStatus(): PcStatus = try {
-        request("GET", "/v1/status") { connection ->
+        request("GET", "/v1/status", configure = {
+            readTimeout = minOf(readTimeoutMs, STATUS_READ_TIMEOUT_MS)
+        }) { connection ->
             when (connection.responseCode) {
                 200 -> PcStatus.OK
                 401 -> PcStatus.UNAUTHORIZED

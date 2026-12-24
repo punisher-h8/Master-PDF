@@ -220,10 +220,13 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
-    /** Where the PC last answered. Its port changes when the usual one is taken. */
-    suspend fun setPcLastEndpoint(host: String, port: Int) {
+    /**
+     * Where the PC with this fingerprint last answered. Its port changes when the usual one is taken.
+     * Does nothing if that PC is no longer the paired one.
+     */
+    suspend fun setPcLastEndpoint(fingerprintHex: String, host: String, port: Int) {
         context.masterPdfDataStore.edit {
-            if (it[Keys.PC_TOKEN] != null) {
+            if (it[Keys.PC_TOKEN] != null && it[Keys.PC_FINGERPRINT] == fingerprintHex) {
                 it[Keys.PC_LAST_HOST] = host
                 it[Keys.PC_PORT] = port
             }
