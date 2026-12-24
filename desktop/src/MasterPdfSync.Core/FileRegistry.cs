@@ -44,14 +44,19 @@ public class FileRegistry
     // Memory changes only after the file is written, so the two never disagree.
     private void Save(List<RegistryEntry> entries)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temp = _path + ".tmp";
+        Write(_path, entries);
+        _entries = entries;
+    }
+
+    internal static void Write(string path, List<RegistryEntry> entries)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temp = path + ".tmp";
         using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
         {
             JsonSerializer.Serialize(stream, entries);
             stream.Flush(flushToDisk: true);
         }
-        File.Move(temp, _path, overwrite: true);
-        _entries = entries;
+        File.Move(temp, path, overwrite: true);
     }
 }

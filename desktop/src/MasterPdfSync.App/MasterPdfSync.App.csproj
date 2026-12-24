@@ -8,7 +8,19 @@
     <Nullable>enable</Nullable>
     <AssemblyName>Master-PDF-Sync</AssemblyName>
     <Version>1.1.0</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- A smaller download; only a single-file publish can be compressed. -->
+    <EnableCompressionInSingleFile Condition="'$(PublishSingleFile)' == 'true'">true</EnableCompressionInSingleFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\MasterPdfSync.Core\MasterPdfSync.Core.csproj" />
