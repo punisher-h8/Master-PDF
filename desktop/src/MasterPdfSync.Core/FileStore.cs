@@ -161,8 +161,11 @@ public class FileStore
         }
 
         var written = new FileInfo(target);
+        // We cannot prove we wrote an adopted file, so it is stamped to count as modified until a new version
+        // replaces it: the first one then keeps it as the PC copy.
+        var unproven = adopted || (result == ReceiveResult.Unchanged && entry?.LastWriteUtc == DateTime.MinValue);
         _registry.Put(new RegistryEntry(entry?.FileId ?? NewId(), relativePath, deviceId, itemKey, sha,
-            written.Length, written.LastWriteTimeUtc));
+            written.Length, unproven ? DateTime.MinValue : written.LastWriteTimeUtc));
         return (result, relativePath);
     }
 

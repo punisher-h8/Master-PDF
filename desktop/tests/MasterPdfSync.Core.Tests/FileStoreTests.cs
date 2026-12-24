@@ -207,8 +207,22 @@ public sealed class FileStoreTests : IDisposable
         Assert.Empty(_received);
         var entry = Assert.Single(new FileRegistry(Paths).All());
         Assert.Equal(("phone-a", "item-1"), (entry.Origin, entry.OwnerItemKey));
-        Assert.Equal(ReceiveResult.Saved, await Send("two", title: title, kind: kind));
-        Assert.Single(FileNames(Paths.FilesDir));
+    }
+
+    [Fact]
+    public async Task Receive_AdoptedFile_IsKeptAsPcCopyByTheNextVersion()
+    {
+        WritePcFile("x.pdf", "one");
+
+        Assert.Equal(ReceiveResult.Unchanged, await Send("one", title: "x"));
+        Assert.Equal(ReceiveResult.Unchanged, await Send("one", title: "x"));
+        Assert.Equal(ReceiveResult.Saved, await Send("two", title: "x"));
+
+        Assert.Equal("one", File.ReadAllText(InFiles("x (نسخة الكمبيوتر).pdf")));
+        Assert.Equal("two", File.ReadAllText(InFiles("x.pdf")));
+        // From here on the file is one the app wrote, so it is replaced in place.
+        Assert.Equal(ReceiveResult.Saved, await Send("three", title: "x"));
+        Assert.Equal(2, FileNames(Paths.FilesDir).Length);
     }
 
     [Fact]
