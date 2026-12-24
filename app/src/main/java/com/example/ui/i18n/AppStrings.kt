@@ -23,6 +23,32 @@ sealed interface AppStrings {
     val navBookmarks: String
     val navProfile: String
 
+    // Link to computer
+    val pcLinkTitle: String
+    val pcLinkIntro: String
+    val pcLinkScan: String
+    val pcLinkInvalidCode: String
+    val pcLinkFailed: String
+    val pcLinkReachable: String
+    val pcLinkUnreachable: String
+    val pcLinkSyncNow: String
+    val pcLinkEnabled: String
+    val pcLinkSendPrevious: String
+    val pcLinkSendPreviousHint: String
+    val pcLinkUnlink: String
+    val pcLinkRelink: String
+    val pcLinkWifiOnly: String
+    val pcLinkNeverSynced: String
+    val pcLinkLinking: String
+    val pcLinkSyncing: String
+    val pcLinkScannerUnavailable: String
+    val pcLinkNotLinked: String
+    fun pcLinkLinkedTo(name: String): String
+    fun pcLinkLastSync(time: String): String
+    fun pcLinkPending(count: Int): String
+    fun pcLinkSkipped(count: Int): String
+    fun pcLinkUnlinkConfirm(name: String): String
+
     // Auth
     val authTitle: String
     val authSubtitle: String
@@ -948,6 +974,32 @@ object EnglishStrings : AppStrings {
     override val toolsQuickGridTitle = "QUICK ACCESS"
     override val toolsNoResults = "No matching tools found."
     override val toolsBookmarksQuick = "Saved Bookmarks"
+
+    // Link to computer
+    override val pcLinkTitle = "Link to computer"
+    override val pcLinkIntro = "Sync your PDFs and scans with your computer over the same Wi-Fi. Install Master PDF Sync on the computer, then scan its code."
+    override val pcLinkScan = "Scan the computer's code"
+    override val pcLinkInvalidCode = "This isn't a Master PDF Sync code."
+    override val pcLinkFailed = "Couldn't reach the computer. Make sure both are on the same Wi-Fi and the program is allowed in the Windows firewall."
+    override val pcLinkReachable = "Connected"
+    override val pcLinkUnreachable = "Not on this network"
+    override val pcLinkSyncNow = "Sync now"
+    override val pcLinkEnabled = "Automatic sync"
+    override val pcLinkSendPrevious = "Send previous files"
+    override val pcLinkSendPreviousHint = "Files from before linking are not sent automatically."
+    override val pcLinkUnlink = "Unlink"
+    override val pcLinkRelink = "The computer removed this link. Scan its code again."
+    override val pcLinkWifiOnly = "Sync runs only on Wi-Fi."
+    override val pcLinkNeverSynced = "Not synced yet"
+    override val pcLinkLinking = "Linking…"
+    override val pcLinkSyncing = "Syncing…"
+    override val pcLinkScannerUnavailable = "The code scanner isn't ready. Check the internet connection and try again."
+    override val pcLinkNotLinked = "Not linked"
+    override fun pcLinkLinkedTo(name: String) = "Linked to $name"
+    override fun pcLinkLastSync(time: String) = "Last sync: $time"
+    override fun pcLinkPending(count: Int) = "Waiting to send: $count"
+    override fun pcLinkSkipped(count: Int) = "Could not be sent: $count (too large or unreadable)"
+    override fun pcLinkUnlinkConfirm(name: String) = "Unlink from $name? Files already on both devices stay."
 }
 
 object ArabicStrings : AppStrings {
@@ -1320,6 +1372,32 @@ object ArabicStrings : AppStrings {
     override val toolsQuickGridTitle = "الأكثر استخداماً"
     override val toolsNoResults = "لم يتم العثور على أداة مطابقة."
     override val toolsBookmarksQuick = "الإشارات المرجعية"
+
+    // Link to computer
+    override val pcLinkTitle = "ربط بالكمبيوتر"
+    override val pcLinkIntro = "زامن ملفات PDF والمسح الضوئي مع الكمبيوتر عبر نفس شبكة Wi-Fi. ثبّت برنامج Master PDF Sync على الكمبيوتر، ثم امسح الرمز الذي يعرضه."
+    override val pcLinkScan = "امسح رمز الكمبيوتر"
+    override val pcLinkInvalidCode = "هذا ليس رمز Master PDF Sync."
+    override val pcLinkFailed = "تعذّر الوصول إلى الكمبيوتر. تأكد أن الجهازين على نفس شبكة Wi-Fi وأن البرنامج مسموح في جدار حماية ويندوز."
+    override val pcLinkReachable = "متصل"
+    override val pcLinkUnreachable = "غير موجود على هذه الشبكة"
+    override val pcLinkSyncNow = "مزامنة الآن"
+    override val pcLinkEnabled = "المزامنة التلقائية"
+    override val pcLinkSendPrevious = "إرسال الملفات السابقة"
+    override val pcLinkSendPreviousHint = "الملفات الموجودة قبل الربط لا تُرسل تلقائيًا."
+    override val pcLinkUnlink = "إلغاء الربط"
+    override val pcLinkRelink = "ألغى الكمبيوتر هذا الربط. امسح الرمز من جديد."
+    override val pcLinkWifiOnly = "تعمل المزامنة على Wi-Fi فقط."
+    override val pcLinkNeverSynced = "لم تتم أي مزامنة بعد"
+    override val pcLinkLinking = "جارٍ الربط…"
+    override val pcLinkSyncing = "جارٍ المزامنة…"
+    override val pcLinkScannerUnavailable = "ماسح الرموز غير جاهز. تحقق من الإنترنت وحاول مجددًا."
+    override val pcLinkNotLinked = "غير مرتبط"
+    override fun pcLinkLinkedTo(name: String) = "مرتبط بـ $name"
+    override fun pcLinkLastSync(time: String) = "آخر مزامنة: $time"
+    override fun pcLinkPending(count: Int) = "بانتظار الإرسال: $count"
+    override fun pcLinkSkipped(count: Int) = "تعذّر إرسال: $count (كبيرة جدًا أو غير قابلة للقراءة)"
+    override fun pcLinkUnlinkConfirm(name: String) = "إلغاء الربط بـ $name؟ تبقى الملفات الموجودة على الجهازين كما هي."
 }
 
 fun stringsFor(language: AppLanguage): AppStrings =

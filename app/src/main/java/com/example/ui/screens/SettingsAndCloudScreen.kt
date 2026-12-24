@@ -107,6 +107,7 @@ fun SettingsAndCloudScreen(
     onEditCloudDraft: (CloudPdfProject) -> Unit,
     onDeleteCloudProject: (String) -> Unit,
     onSignOut: () -> Unit,
+    onOpenPcLink: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -364,6 +365,11 @@ fun SettingsAndCloudScreen(
                     }
                 }
             }
+        }
+
+        // Sync with a computer on the same Wi-Fi
+        item {
+            PcLinkSettingsRow(onClick = onOpenPcLink)
         }
 
         // Language Section (Arabic / English)

@@ -174,6 +174,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.mlkit.text.recognition)
   implementation(libs.mlkit.document.scanner)
+  // Reads the pairing QR code of Master PDF Sync (see PcLinkViewModel).
+  implementation(libs.play.services.code.scanner)
   implementation(libs.tesseract4android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)

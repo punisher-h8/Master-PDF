@@ -6,6 +6,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import com.example.data.PdfDocumentEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SyncDao {
@@ -68,4 +69,12 @@ interface SyncDao {
     /** Items that cannot be sent as they are now: too large, or not readable. */
     @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'SKIPPED'")
     suspend fun skippedCount(): Int
+
+    /** [pendingCount], again after every change. */
+    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'PENDING'")
+    fun pendingCountFlow(): Flow<Int>
+
+    /** [skippedCount], again after every change. */
+    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'SKIPPED'")
+    fun skippedCountFlow(): Flow<Int>
 }

@@ -107,6 +107,7 @@ class AppPreferencesRepository(private val context: Context) {
         val PC_ENABLED = booleanPreferencesKey("pc_link_enabled")
         val PC_PAIRED_AT = longPreferencesKey("pc_link_paired_at")
         val PC_REVOKED = booleanPreferencesKey("pc_link_revoked")
+        val PC_LAST_SYNC = longPreferencesKey("pc_link_last_sync")
     }
 
     val settingsFlow: Flow<AppearanceSettings> = context.masterPdfDataStore.data.map { prefs ->
@@ -203,9 +204,20 @@ class AppPreferencesRepository(private val context: Context) {
         )
     }.distinctUntilChanged()
 
+    /** When a pass last reached the paired PC. */
+    val pcLastSyncFlow: Flow<Long?> =
+        context.masterPdfDataStore.data.map { it[Keys.PC_LAST_SYNC] }.distinctUntilChanged()
+
+    /** Does nothing if another pairing is stored by now. */
+    suspend fun setPcLastSync(deviceToken: String, at: Long) {
+        context.masterPdfDataStore.edit { if (it[Keys.PC_TOKEN] == deviceToken) it[Keys.PC_LAST_SYNC] = at }
+    }
+
     /** Saves the pairing, or forgets it when [link] is null. */
     suspend fun setPcLink(link: PcLink?) {
         context.masterPdfDataStore.edit { prefs ->
+            // A time from an earlier pairing says nothing about this one.
+            if (link?.deviceToken != prefs[Keys.PC_TOKEN]) prefs.remove(Keys.PC_LAST_SYNC)
             if (link == null) {
                 prefs.remove(Keys.PC_NAME)
                 prefs.remove(Keys.PC_FINGERPRINT)

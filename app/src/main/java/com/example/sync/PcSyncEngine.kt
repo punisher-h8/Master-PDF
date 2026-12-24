@@ -86,8 +86,18 @@ class PcSyncEngine internal constructor(
             val stop = upload(client, link, planned, progress) ?: pull(client, link, progress)
             // The token only stops working when the PC removed this phone; the owner has to link again.
             if (stop == Stop.UNAUTHORIZED) prefs.setPcRevoked(link.deviceToken)
+            if (stop == null) prefs.setPcLastSync(link.deviceToken, System.currentTimeMillis())
             outcome(progress, reachable = stop != Stop.UNREACHABLE, unauthorized = stop == Stop.UNAUTHORIZED)
         }
+    }
+
+    /** Whether the paired PC answers right now. Null if none is paired. A removed link is noted. */
+    suspend fun checkPc(): PcStatus? = withContext(Dispatchers.IO) {
+        val link = prefs.pcLinkFlow.first() ?: return@withContext null
+        val endpoint = findEndpoint(app, link) ?: return@withContext PcStatus.UNREACHABLE
+        val status = clientFactory(link, endpoint).checkStatus()
+        if (status == PcStatus.UNAUTHORIZED) prefs.setPcRevoked(link.deviceToken)
+        status
     }
 
     /**

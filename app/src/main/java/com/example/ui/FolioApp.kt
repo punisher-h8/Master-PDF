@@ -105,6 +105,7 @@ import com.example.ui.components.editorialAmbientBackground
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LocalAppStrings
 import com.example.printing.printPdfDocument
+import com.example.sync.PcSyncScheduler
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BatchToolsScreen
@@ -120,6 +121,7 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.MergePdfScreen
 import com.example.ui.screens.NUpPdfScreen
 import com.example.ui.screens.PageEditorScreen
+import com.example.ui.screens.PcLinkScreen
 import com.example.ui.screens.PdfCompareScreen
 import com.example.ui.screens.PdfReaderScreen
 import com.example.ui.screens.PdfToImagesScreen
@@ -143,6 +145,7 @@ object FolioRoutes {
     const val SCANNER_PUSH = "scanner_push"
     const val BOOKMARKS = "bookmarks"
     const val SETTINGS = "settings"
+    const val PC_LINK = "pc_link"
     const val COMPOSE_PDF = "compose_pdf"
     const val IMAGES_PDF = "images_pdf"
     const val MERGE_PDF = "merge_pdf"
@@ -276,6 +279,9 @@ fun MasterPdfRoot(
     val lockEnabled = appearanceSettings.biometricLockEnabled && isBiometricAvailable
     var isUnlocked by rememberSaveable { mutableStateOf(true) }
     var hasAppliedInitialLock by rememberSaveable { mutableStateOf(false) }
+
+    // Once at startup. It does nothing unless a PC is linked.
+    LaunchedEffect(Unit) { PcSyncScheduler.ensurePeriodic(context.applicationContext) }
 
     LaunchedEffect(lockEnabled) {
         if (!hasAppliedInitialLock) {
@@ -855,8 +861,17 @@ fun FolioApp(
                             )
                         }
 
+                        composable(FolioRoutes.PC_LINK) {
+                            val appContext = context.applicationContext
+                            PcLinkScreen(
+                                viewModel = viewModel(factory = remember { PcLinkViewModel.Factory(appContext) }),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+
                         composable(FolioRoutes.SETTINGS) {
                             SettingsAndCloudScreen(
+                                onOpenPcLink = { navController.navigate(FolioRoutes.PC_LINK) },
                                 settings = appearanceSettings,
                                 isSignedIn = viewModel.isSignedIn,
                                 userDisplayName = viewModel.userDisplayName,

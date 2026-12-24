@@ -560,6 +560,40 @@ class PcSyncEngineContentTest {
         assertEquals(1, engine.runOnce().downloaded)
     }
 
+    // What the screen shows
+
+    @Test
+    fun aPassThatReachesThePc_recordsItsTime_untilTheLinkChanges() = runBlocking {
+        assertNull(prefs.pcLastSyncFlow.first())
+        found = null
+        engine.runOnce()
+        found = PcEndpoint("192.168.1.5", 53317)
+        pc.status = PcStatus.UNREACHABLE
+        engine.runOnce()
+        pc.status = PcStatus.UNAUTHORIZED
+        engine.runOnce()
+        assertNull(prefs.pcLastSyncFlow.first())
+
+        prefs.setPcLink(link)
+        pc.status = PcStatus.OK
+        val before = System.currentTimeMillis()
+        engine.runOnce()
+        assertTrue(prefs.pcLastSyncFlow.first()!! >= before)
+        engine.unlink()
+        assertNull(prefs.pcLastSyncFlow.first())
+    }
+
+    @Test
+    fun checkingThePc_saysWhetherItAnswers_andNoticesARemovedLink() = runBlocking {
+        assertEquals(PcStatus.OK, engine.checkPc())
+        found = null
+        assertEquals(PcStatus.UNREACHABLE, engine.checkPc())
+        found = PcEndpoint("192.168.1.5", 53317)
+        pc.status = PcStatus.UNAUTHORIZED
+        assertEquals(PcStatus.UNAUTHORIZED, engine.checkPc())
+        assertTrue(prefs.pcLinkFlow.first()!!.revoked)
+    }
+
     // Pairing
 
     @Test
