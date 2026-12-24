@@ -63,13 +63,21 @@ internal class PcSyncContent(
         cacheDir.mkdirs()
     }
 
-    /** Documents come from the library, images from [registry]: only recorded images are ours to send. */
+    /**
+     * Documents come from the library, images from [registry]: only recorded images are ours to send.
+     * A document that came from the PC is not sent back, so once it has annotations there is a PDF_COPY
+     * item beside it, which takes them to the PC in a file of its own.
+     */
     suspend fun items(registry: List<SyncItemEntity>): List<LocalItem> {
         val annotations = dao.getAnnotationStamps().groupBy { it.documentId }
-        val documents = dao.getLocalDocuments().mapNotNull { doc ->
-            val file = sharedFile(doc)?.takeIf { it.isFile } ?: return@mapNotNull null
-            val fingerprint = pdfFingerprint(file, doc.title, annotations[doc.id].orEmpty(), doc.isLocked)
-            LocalItem("PDF", doc.id.toString(), doc.title, fingerprint)
+        val fromPc = registry.filter { it.kind == "PDF" && it.state == "FROM_PC" }.map { it.localKey }.toSet()
+        val documents = dao.getLocalDocuments().flatMap { doc ->
+            val file = sharedFile(doc)?.takeIf { it.isFile } ?: return@flatMap emptyList()
+            val key = doc.id.toString()
+            val stamps = annotations[doc.id].orEmpty()
+            val item = LocalItem("PDF", key, doc.title, pdfFingerprint(file, doc.title, stamps, doc.isLocked))
+            if (key !in fromPc || stamps.isEmpty()) return@flatMap listOf(item)
+            listOf(item, item.copy(kind = "PDF_COPY", title = doc.title + PHONE_COPY_MARK))
         }
         val images = registry.filter { it.kind == "IMAGE" }.mapNotNull { row ->
             val image = try {
@@ -91,7 +99,7 @@ internal class PcSyncContent(
 
     /** Whether an item that [items] left out was deleted, not just out of reach for the moment. */
     fun isGone(row: SyncItemEntity): Boolean = try {
-        row.kind == "PDF" || findImage(row.localKey) == null
+        row.kind != "IMAGE" || findImage(row.localKey) == null
     } catch (e: Exception) {
         false
     }
@@ -105,9 +113,11 @@ internal class PcSyncContent(
         // Read again: the document may have been locked since the items were collected.
         val doc = dao.getDocumentById(item.localKey.toLong()) ?: return null
         val file = sharedFile(doc)?.takeIf { it.isFile } ?: return null
-        if (doc.isLocked) return file
+        if (doc.isLocked && item.kind == "PDF") return file
         val strokes = repository.getAllStrokesMap(doc.id)
-        if (strokes.values.all { it.isEmpty() }) return file
+        val annotated = strokes.values.any { it.isNotEmpty() }
+        if (item.kind == "PDF_COPY" && !annotated) return null // Just removed: the PC has the document itself.
+        if (doc.isLocked || !annotated) return file
         return renderAnnotated(doc, strokes, tempFile()) ?: throw IOException("The document cannot be rendered")
     }
 
@@ -183,6 +193,8 @@ internal class PcSyncContent(
     private fun isContentUri(key: String) = key.startsWith("content:")
 
     private companion object {
+        // Always Arabic, as the mark that the PC puts on its own copies.
+        const val PHONE_COPY_MARK = " (نسخة الهاتف)"
         const val LOW_STORAGE_BYTES = 50L * 1024 * 1024
     }
 }

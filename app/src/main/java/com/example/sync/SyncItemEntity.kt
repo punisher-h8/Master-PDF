@@ -8,9 +8,9 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "sync_items", indices = [Index(value = ["kind", "localKey"], unique = true)])
 data class SyncItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    /** `PDF`, `IMAGE` or `PC_PDF`. */
+    /** `PDF`, `IMAGE`, `PC_PDF`, or `PDF_COPY` for the annotated copy of a document that came from the PC. */
     val kind: String,
-    /** The docId for PDF, the content URI or absolute path for IMAGE, the PC fileId for PC_PDF. */
+    /** The docId for PDF and PDF_COPY, the content URI or absolute path for IMAGE, the PC fileId for PC_PDF. */
     val localKey: String,
     /** The last fingerprint seen and handled. */
     val fingerprint: String?,

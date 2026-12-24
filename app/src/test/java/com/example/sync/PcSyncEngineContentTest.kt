@@ -374,9 +374,10 @@ class PcSyncEngineContentTest {
         assertEquals("%PDF2 second, longer", File(doc.uriString).readText())
         assertEquals(doc.copy(fileSizeBytes = 20, pageCount = 2, thumbnailPath = replaced.thumbnailPath), replaced)
         assertEquals(1, dao.getAnnotationsForDocument(doc.id).size)
-        assertEquals(engine.collectLocalItems().single().fingerprint, syncDao.find("PDF", doc.id.toString())!!.fingerprint)
+        val item = engine.collectLocalItems().single { it.kind == "PDF" }
+        assertEquals(item.fingerprint, syncDao.find("PDF", doc.id.toString())!!.fingerprint)
         assertEquals(0, engine.runOnce().downloaded)
-        assertTrue(pc.uploads.isEmpty())
+        assertTrue(pc.uploads.all { it.title == "كتاب (نسخة الهاتف)" })
         // No staging file is left in the library folder.
         assertEquals(listOf(File(doc.uriString).name), File(doc.uriString).parentFile!!.list()!!.toList())
     }
@@ -385,7 +386,7 @@ class PcSyncEngineContentTest {
     fun importedPcFile_neverUploadedBack() = runBlocking {
         pc.put("f1", "Book.pdf", "%PDF1 book")
         engine.runOnce()
-        annotate(documents().single())
+        repository.renameDocument(documents().single().id, "Renamed")
         engine.runOnce()
         engine.queueAllExisting()
         engine.runOnce()
@@ -398,6 +399,99 @@ class PcSyncEngineContentTest {
         prefs.setPcLink(link)
         assertEquals(SyncOutcome(0, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
         assertEquals(1, documents().size)
+    }
+
+    private suspend fun importBook(): PdfDocumentEntity {
+        pc.put("f1", "Book.pdf", "%PDF1 book")
+        engine.runOnce()
+        return documents().single()
+    }
+
+    private fun sentCopies() = pc.uploads.map { Triple(it.kind, it.itemKey, it.title) }
+
+    @Test
+    fun annotatedPcFile_isSentAsACopyOfItsOwn_oncePerChange() = runBlocking {
+        val doc = importBook()
+        val fromPc = syncDao.find("PDF", doc.id.toString())
+        render = { it.apply { writeText("%PDF1 with strokes") } }
+        annotate(doc)
+        assertEquals(SyncOutcome(1, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
+        val copy = Triple("pdf", "a${doc.id}", "Book (نسخة الهاتف)")
+        assertEquals(listOf(copy), sentCopies())
+        assertEquals("%PDF1 with strokes", pc.uploads.single().bytes.decodeToString())
+        assertEquals(fromPc, syncDao.find("PDF", doc.id.toString()))
+        assertEquals("%PDF1 book", File(doc.uriString).readText())
+        repeat(2) { assertEquals(SyncOutcome(0, 0, 0, reachable = true, unauthorized = false), engine.runOnce()) }
+
+        // The PC's version changes: that is taken in, and the copy made from it is sent once.
+        pc.put("f1", "Book.pdf", "%PDF1 second edition")
+        assertEquals(SyncOutcome(0, 1, 0, reachable = true, unauthorized = false), engine.runOnce())
+        assertEquals(SyncOutcome(1, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
+        assertEquals(SyncOutcome(0, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
+        assertEquals(listOf(copy, copy), sentCopies())
+        assertEquals(listOf("f1", "f1"), pc.downloads)
+
+        Thread.sleep(5) // Annotations are told apart by their time.
+        annotate(doc)
+        assertEquals(1, engine.runOnce().uploaded)
+        repository.renameDocument(doc.id, "Novel")
+        assertEquals(1, engine.runOnce().uploaded)
+        assertEquals(copy.copy(third = "Novel (نسخة الهاتف)"), sentCopies().last())
+        assertEquals(0, engine.runOnce().uploaded)
+        assertEquals(1, documents().size)
+    }
+
+    @Test
+    fun annotatedPcFile_withoutItsAnnotations_isLeftAlone() = runBlocking {
+        val doc = importBook()
+        annotate(doc)
+        engine.runOnce()
+        repository.savePageStrokes(doc.id, 0, emptyList())
+        assertEquals(SyncOutcome(0, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
+        engine.queueAllExisting()
+        engine.runOnce()
+        assertEquals(1, pc.uploads.size)
+
+        // Removed before it was sent: nothing waits either.
+        found = null
+        annotate(doc)
+        assertEquals(1, engine.runOnce().pending)
+        repository.savePageStrokes(doc.id, 0, emptyList())
+        assertEquals(0, engine.runOnce().pending)
+    }
+
+    @Test
+    fun annotatedPcFile_thatIsLocked_goesAsItsProtectedCopyOrNotAtAll() = runBlocking {
+        val doc = importBook()
+        annotate(doc)
+        lock(doc, null)
+        assertEquals(0, engine.runOnce().uploaded)
+        val encrypted = folder.newFile("protected.pdf").apply { writeText("encrypted") }
+        lock(doc, encrypted.absolutePath)
+        assertEquals(1, engine.runOnce().uploaded)
+        assertEquals("encrypted", pc.uploads.single().bytes.decodeToString())
+        assertEquals("a${doc.id}", pc.uploads.single().itemKey)
+    }
+
+    @Test
+    fun annotatedPcFile_isBaselinedByPairing_andSentOnRequest() = runBlocking {
+        val doc = importBook()
+        annotate(doc)
+        TestHttpsServer().use { server ->
+            server.pairingAnswers("new")
+            assertEquals(PairResult.PAIRED, engine.pairWith(server.payload(), "Phone"))
+        }
+        assertEquals("BASELINE", syncDao.find("PDF_COPY", doc.id.toString())!!.state)
+        assertEquals("FROM_PC", syncDao.find("PDF", doc.id.toString())!!.state)
+        assertEquals(0, engine.runOnce().uploaded)
+        engine.queueAllExisting()
+        assertEquals(1, syncDao.pendingCount())
+        assertEquals(1, engine.runOnce().uploaded)
+        assertEquals(listOf("a${doc.id}"), pc.uploads.map { it.itemKey })
+
+        engine.unlink()
+        assertNull(syncDao.find("PDF_COPY", doc.id.toString()))
+        assertEquals("FROM_PC", syncDao.find("PDF", doc.id.toString())!!.state)
     }
 
     @Test

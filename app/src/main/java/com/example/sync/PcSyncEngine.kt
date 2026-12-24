@@ -264,7 +264,7 @@ class PcSyncEngine internal constructor(
                     if (ready == null) {
                         UploadResult.BUSY
                     } else {
-                        client.upload(item.kind.lowercase(), wireKey(item), item.title, ready.sha256, ready.file)
+                        client.upload(wireKind(item), wireKey(item), item.title, ready.sha256, ready.file)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -470,8 +470,15 @@ class PcSyncEngine internal constructor(
 
         private fun backoffKey(item: LocalItem) = "${item.kind}:${item.localKey}"
 
-        // The PC takes only plain characters in a key, which a content URI is not made of.
-        private fun wireKey(item: LocalItem) = if (item.kind == "PDF") item.localKey else sha256Hex(item.localKey)
+        private fun wireKind(item: LocalItem) = if (item.kind == "IMAGE") "image" else "pdf"
+
+        // The PC takes only plain characters in a key, which a content URI is not made of. A copy shares
+        // the docId of its document, which is all digits, so a letter sets the two apart.
+        private fun wireKey(item: LocalItem) = when (item.kind) {
+            "PDF" -> item.localKey
+            "PDF_COPY" -> "a${item.localKey}"
+            else -> sha256Hex(item.localKey)
+        }
 
         private fun imageId(key: String) = if (key.startsWith("content:")) Uri.parse(key).lastPathSegment else null
 

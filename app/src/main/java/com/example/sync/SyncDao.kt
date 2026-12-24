@@ -53,7 +53,7 @@ interface SyncDao {
      * Forgets what this phone sent. What came from the PC stays known, so that it is neither
      * imported again nor sent back after linking again.
      */
-    @Query("DELETE FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state != 'FROM_PC'")
+    @Query("DELETE FROM sync_items WHERE kind IN ('PDF', 'PDF_COPY', 'IMAGE') AND state != 'FROM_PC'")
     suspend fun forgetPhoneItems()
 
     /** Starts over with [baseline] for the phone's side, all at once: half of it would send the other half. */
@@ -63,18 +63,18 @@ interface SyncDao {
         baseline.forEach { upsert(it) }
     }
 
-    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'PENDING'")
+    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'PDF_COPY', 'IMAGE') AND state = 'PENDING'")
     suspend fun pendingCount(): Int
 
     /** Items that cannot be sent as they are now: too large, or not readable. */
-    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'SKIPPED'")
+    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'PDF_COPY', 'IMAGE') AND state = 'SKIPPED'")
     suspend fun skippedCount(): Int
 
     /** [pendingCount], again after every change. */
-    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'PENDING'")
+    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'PDF_COPY', 'IMAGE') AND state = 'PENDING'")
     fun pendingCountFlow(): Flow<Int>
 
     /** [skippedCount], again after every change. */
-    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'SKIPPED'")
+    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'PDF_COPY', 'IMAGE') AND state = 'SKIPPED'")
     fun skippedCountFlow(): Flow<Int>
 }
