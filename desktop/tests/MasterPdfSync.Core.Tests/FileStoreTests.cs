@@ -186,7 +186,7 @@ public sealed class FileStoreTests : IDisposable
         await Send("one");
         File.WriteAllText(InFiles(Name), "edited on the pc");
 
-        using (new FileStream(InFiles(Name), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (new FileStream(InFiles(Name), FileMode.Open, FileAccess.Read, FileShare.Read))
             Assert.Equal(ReceiveResult.Busy, await Send("two"));
 
         Assert.Equal([Name], FileNames(Paths.FilesDir));

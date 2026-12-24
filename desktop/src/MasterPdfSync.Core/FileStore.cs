@@ -243,9 +243,10 @@ public class FileStore
 
     private static string NewId() => Guid.NewGuid().ToString("N");
 
-    private static string HashFile(string path, FileShare share = FileShare.ReadWrite | FileShare.Delete)
+    // Not sharing write access makes a file that is still being written fail here.
+    private static string HashFile(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, share);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
@@ -253,8 +254,7 @@ public class FileStore
     {
         try
         {
-            // Not sharing write access makes a file that is still being written fail here.
-            return HashFile(path, FileShare.Read);
+            return HashFile(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
