@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.drive.BackupState
+import com.example.drive.DriveBackupEntity
 import com.example.sync.SyncItemEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -13,7 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The upgrade to version 6 must keep the user's library. */
+/** An upgrade must keep the user's library. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class FolioDatabaseMigrationTest {
@@ -21,7 +23,7 @@ class FolioDatabaseMigrationTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
-    fun migration5To6_keepsLibrary_andAddsSyncItems() = runBlocking {
+    fun migrationFrom5_keepsLibrary_andAddsSyncItems() = runBlocking {
         createVersion5Database("v5.db")
 
         // No destructive fallback: a missing or wrong migration throws instead of wiping the data.
@@ -35,7 +37,7 @@ class FolioDatabaseMigrationTest {
                     .map { row -> (0 until row.columnCount).joinToString("|") { row.getString(it) } }
                     .toList()
             }
-            assertEquals(6, db.version)
+            assertEquals(7, db.version)
             assertEquals(listOf("2|Work"), rows("SELECT id, name FROM pdf_folders"))
             assertEquals(
                 listOf("7|Contract|file:///contract.pdf|2"),
@@ -79,12 +81,62 @@ class FolioDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration6To7_keepsEveryTable_andAddsDriveBackups() = runBlocking {
+        createDatabase("v6.db", 6, VERSION_6_SCHEMA) { db ->
+            db.execSQL(
+                "INSERT INTO sync_items (id, kind, localKey, fingerprint, sentSha256, state, linkedDocId, updatedAt) " +
+                    "VALUES (9, 'PC_PDF', 'pc-file', 'f', 's', 'SYNCED', 7, 5)"
+            )
+            db.execSQL("UPDATE pdf_documents SET cloudProjectId = 'proj_1' WHERE id = 7")
+        }
+
+        // No destructive fallback: a missing or wrong migration throws instead of wiping the data.
+        val database = Room.databaseBuilder(context, FolioDatabase::class.java, "v6.db")
+            .addMigrations(*FolioDatabase.MIGRATIONS)
+            .build()
+        try {
+            val db = database.openHelper.writableDatabase
+            fun rows(sql: String): List<String> = db.query(sql).use { cursor ->
+                generateSequence { if (cursor.moveToNext()) cursor else null }
+                    .map { row -> (0 until row.columnCount).joinToString("|") { row.getString(it) } }
+                    .toList()
+            }
+            assertEquals(7, db.version)
+            assertEquals(listOf("2|Work"), rows("SELECT id, name FROM pdf_folders"))
+            assertEquals(
+                listOf("7|Contract|file:///contract.pdf|2|proj_1"),
+                rows("SELECT id, title, uriString, folderId, cloudProjectId FROM pdf_documents")
+            )
+            assertEquals(listOf("7|0|strokes"), rows("SELECT documentId, pageIndex, strokesPayload FROM pdf_annotations"))
+            assertEquals(listOf("3|7|0|Start|note"), rows("SELECT id, documentId, pageIndex, label, note FROM pdf_bookmarks"))
+            assertEquals(listOf("4|Mine|signature strokes"), rows("SELECT id, name, strokesPayload FROM saved_signatures"))
+            assertEquals(
+                listOf("9|PC_PDF|pc-file|f|s|SYNCED|7|5"),
+                rows("SELECT id, kind, localKey, fingerprint, sentSha256, state, linkedDocId, updatedAt FROM sync_items")
+            )
+
+            // The same project under two users is two rows.
+            val dao = database.driveBackupDao()
+            assertEquals(emptyList<DriveBackupEntity>(), dao.all("alice"))
+            dao.claim("alice", "proj_1", 7)
+            dao.claim("bob", "proj_1", 7)
+            dao.markDone("alice", "proj_1", 7, "10:1", "drive-id")
+            assertEquals(BackupState.DONE, dao.find("alice", "proj_1")!!.state)
+            assertEquals(BackupState.PENDING, dao.find("bob", "proj_1")!!.state)
+        } finally {
+            database.close()
+        }
+    }
+
     /** A database as version 5 of the app left it: the SQL Room generated for that version. */
-    private fun createVersion5Database(name: String) {
+    private fun createVersion5Database(name: String) = createDatabase(name, 5, VERSION_5_SCHEMA)
+
+    private fun createDatabase(name: String, version: Int, schema: List<String>, more: (SQLiteDatabase) -> Unit = {}) {
         val file = context.getDatabasePath(name)
         file.parentFile!!.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
-            VERSION_5_SCHEMA.forEach(db::execSQL)
+            schema.forEach(db::execSQL)
             db.execSQL("INSERT INTO pdf_folders (id, name, colorArgb, createdAt) VALUES (2, 'Work', 0, 1)")
             db.execSQL(
                 "INSERT INTO pdf_documents (id, title, uriString, isLocalFile, fileSizeBytes, pageCount, " +
@@ -103,7 +155,8 @@ class FolioDatabaseMigrationTest {
                 "INSERT INTO saved_signatures (id, name, strokesPayload, createdAt) " +
                     "VALUES (4, 'Mine', 'signature strokes', 1)"
             )
-            db.version = 5
+            more(db)
+            db.version = version
         }
     }
 
@@ -118,6 +171,12 @@ class FolioDatabaseMigrationTest {
             "CREATE TABLE IF NOT EXISTS `saved_signatures` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `strokesPayload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
             "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5f38a0cc8963efecfe66d7524caa483d')"
+        )
+
+        val VERSION_6_SCHEMA = VERSION_5_SCHEMA.dropLast(1) + listOf(
+            "CREATE TABLE IF NOT EXISTS `sync_items` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` TEXT NOT NULL, `localKey` TEXT NOT NULL, `fingerprint` TEXT, `sentSha256` TEXT, `state` TEXT NOT NULL, `linkedDocId` INTEGER, `updatedAt` INTEGER NOT NULL)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_items_kind_localKey` ON `sync_items` (`kind`, `localKey`)",
+            "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b696804d263ce57c3aa97bc60baf20ea')"
         )
     }
 }

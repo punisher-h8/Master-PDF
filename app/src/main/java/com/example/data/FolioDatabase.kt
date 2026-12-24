@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.drive.DriveBackupDao
+import com.example.drive.DriveBackupEntity
 import com.example.sync.SyncDao
 import com.example.sync.SyncItemEntity
 
@@ -16,18 +18,39 @@ import com.example.sync.SyncItemEntity
         PdfAnnotationEntity::class,
         PdfFolderEntity::class,
         SavedSignatureEntity::class,
-        SyncItemEntity::class
+        SyncItemEntity::class,
+        DriveBackupEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class FolioDatabase : RoomDatabase() {
     abstract fun pdfDao(): PdfDao
     abstract fun syncDao(): SyncDao
+    abstract fun driveBackupDao(): DriveBackupDao
 
     companion object {
         @Volatile
         private var INSTANCE: FolioDatabase? = null
+
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `drive_backups` (
+                        `uid` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `documentId` INTEGER NOT NULL,
+                        `fingerprint` TEXT,
+                        `driveFileId` TEXT,
+                        `state` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`uid`, `projectId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         private val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -95,7 +118,7 @@ abstract class FolioDatabase : RoomDatabase() {
         }
 
         // Internal for the migration test. Must stay below the migrations it lists.
-        internal val MIGRATIONS = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        internal val MIGRATIONS = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
         fun getInstance(context: Context): FolioDatabase {
             return INSTANCE ?: synchronized(this) {
