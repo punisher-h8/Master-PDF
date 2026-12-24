@@ -105,6 +105,17 @@ class SyncPlannerTest {
     }
 
     @Test
+    fun planner_skippedItem_waitsForAChange_orForARequest() {
+        val items = listOf(item("a"))
+        val skipped = SyncPlanner.skipped(row("a", "PENDING", "0").copy(id = 4), item("a"))
+        assertEquals(row("a", "SKIPPED").copy(id = 4, updatedAt = skipped.updatedAt), skipped)
+        assertEquals(emptyList<LocalItem>(), SyncPlanner.plan(items, listOf(skipped)))
+        val changed = item("a", fingerprint = "2")
+        assertEquals(listOf(changed), SyncPlanner.plan(listOf(changed), listOf(skipped)))
+        assertEquals(listOf("PENDING"), SyncPlanner.allAsPending(items, listOf(skipped)).map { it.state })
+    }
+
+    @Test
     fun planner_unauthorized_returnsNull() {
         assertNull(SyncPlanner.afterUpload(null, item("a"), UploadResult.UNAUTHORIZED, "sha"))
         assertNull(SyncPlanner.afterUpload(row("a", "PENDING"), item("a"), UploadResult.UNAUTHORIZED, "sha"))

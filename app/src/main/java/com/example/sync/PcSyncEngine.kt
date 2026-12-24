@@ -2,6 +2,7 @@ package com.example.sync
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PcLink
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 /** What a pass did. [pending] is what still waits to be sent. */
@@ -134,13 +136,13 @@ class PcSyncEngine internal constructor(
 
     /**
      * Plans the uploads and stores them as PENDING, so that they are counted and kept while the PC is
-     * away. Rows waiting for something that was deleted are dropped.
+     * away. Rows of unsent items that were deleted are dropped.
      */
     private suspend fun markPending(): List<LocalItem> {
         val registry = syncDao.all()
         val items = content.items(registry)
         val present = items.map { it.kind to it.localKey }.toSet()
-        registry.filter { it.state == "PENDING" && (it.kind to it.localKey) !in present && content.isGone(it) }
+        registry.filter { it.state in WAITING && (it.kind to it.localKey) !in present && content.isGone(it) }
             .forEach { syncDao.delete(it.id) }
 
         val planned = SyncPlanner.plan(items, registry)
@@ -156,42 +158,65 @@ class PcSyncEngine internal constructor(
     ): Stop? {
         for (item in planned) {
             if (!isCurrent(link)) return Stop.UNLINKED
-            var sha = ""
             var stop: Stop? = null
-            val result = try {
-                val file = content.fileFor(item)
-                try {
-                    when {
-                        file == null -> UploadResult.BUSY
-                        // The PC refuses it, so there is no point in reading it all.
-                        file.length() > MAX_BYTES -> UploadResult.REJECTED
-                        else -> {
-                            sha = sha256Hex(file)
-                            client.upload(item.kind.lowercase(), wireKey(item), item.title, sha, file)
-                        }
+            val prepared = prepare(item)
+            val row = if (prepared is Prepared.Unsendable) {
+                SyncPlanner.skipped(syncDao.find(item.kind, item.localKey), item)
+            } else {
+                val ready = prepared as? Prepared.Ready
+                val result = try {
+                    if (ready == null) {
+                        UploadResult.BUSY
+                    } else {
+                        client.upload(item.kind.lowercase(), wireKey(item), item.title, ready.sha256, ready.file)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    // A PC that refuses the token can also look like a broken connection.
+                    stop = connectionProblem(client)
+                    if (stop == Stop.UNAUTHORIZED) UploadResult.UNAUTHORIZED else UploadResult.BUSY
+                } catch (e: Exception) {
+                    Log.w(TAG, "Item not sent: ${e.javaClass.simpleName}")
+                    UploadResult.BUSY
                 } finally {
-                    file?.let(content::release)
+                    ready?.let { content.release(it.file) }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) {
-                // A PC that refuses the token can also look like a broken connection.
-                stop = connectionProblem(client)
-                if (stop == Stop.UNAUTHORIZED) UploadResult.UNAUTHORIZED else UploadResult.BUSY
-            } catch (e: Exception) {
-                UploadResult.BUSY // Something about this item, such as a page that does not render.
-            } catch (e: OutOfMemoryError) {
-                UploadResult.BUSY // Its pages are too large to render on this phone.
+                SyncPlanner.afterUpload(syncDao.find(item.kind, item.localKey), item, result, ready?.sha256.orEmpty())
+                    ?: return Stop.UNAUTHORIZED
             }
-
-            val row = SyncPlanner.afterUpload(syncDao.find(item.kind, item.localKey), item, result, sha)
-                ?: return Stop.UNAUTHORIZED
             syncDao.upsert(row)
             if (row.state == "SYNCED") progress.uploaded++
             if (stop != null) return stop
         }
         return null
+    }
+
+    private sealed interface Prepared {
+        class Ready(val file: File, val sha256: String) : Prepared
+
+        /** Too large or not readable, and that will not change by itself. */
+        object Unsendable : Prepared
+
+        /** Not now: the item is gone, or there is no room for a copy of it. */
+        object NotNow : Prepared
+    }
+
+    private suspend fun prepare(item: LocalItem): Prepared {
+        val failure = try {
+            val file = content.fileFor(item) ?: return Prepared.NotNow
+            if (file.length() <= MAX_BYTES) return Prepared.Ready(file, sha256Hex(file))
+            content.release(file)
+            return Prepared.Unsendable
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e
+        } catch (e: OutOfMemoryError) { // Its pages are too large to render on this phone.
+            e
+        }
+        Log.w(TAG, "Item not readable: ${failure.javaClass.simpleName}")
+        return if (content.isStorageLow()) Prepared.NotNow else Prepared.Unsendable
     }
 
     private suspend fun pull(client: PcSyncApi, link: PcLink, progress: Progress): Stop? {
@@ -294,6 +319,9 @@ class PcSyncEngine internal constructor(
         SyncOutcome(progress.uploaded, progress.downloaded, syncDao.pendingCount(), reachable, unauthorized)
 
     companion object {
+        private const val TAG = "PcSyncEngine"
+        private val WAITING = setOf("PENDING", "SKIPPED")
+
         // One at a time in the whole process: a pass must never see half of what another one does.
         private val passes = Mutex()
 

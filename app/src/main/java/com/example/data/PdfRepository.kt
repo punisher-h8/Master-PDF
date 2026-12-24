@@ -179,7 +179,7 @@ class PdfRepository(
                 sourceType = PdfSourceType.IMPORTED.name,
                 thumbnailPath = info.thumbnailPath
             )
-            val fingerprint = pdfFingerprint(stored, emptyList(), locked = false)
+            val fingerprint = pdfFingerprint(stored, title, emptyList(), locked = false)
             // A cancellation must not delete the file of a document that is already in the library.
             val id = withContext(NonCancellable) {
                 syncDao.insertFromPc(entity, fingerprint, pcFileId, sha256).also { added = true }

@@ -35,6 +35,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], shadows = [ShadowPdfReader::class, ShadowPdfReader.ShadowPage::class])
@@ -144,11 +145,64 @@ class PcSyncEngineContentTest {
     }
 
     @Test
-    fun renamedDocument_isNotSentAgain() = runBlocking {
+    fun renamedDocument_isSentUnderItsNewTitle() = runBlocking {
         val doc = addDocument("Old")
+        val baseline = addDocument("Baseline")
+        SyncPlanner.baseline(engine.collectLocalItems().filter { it.title == "Baseline" }).forEach { syncDao.upsert(it) }
+        pc.put("f1", "Book.pdf", "%PDF1 book")
         engine.runOnce()
+        assertEquals(listOf("Old"), pc.uploads.map { it.title })
+
         repository.renameDocument(doc.id, "New")
+        repository.renameDocument(baseline.id, "Renamed baseline")
+        repository.renameDocument(documents().first { it.title == "Book" }.id, "Renamed book")
+        assertEquals(2, engine.runOnce().uploaded)
+        assertEquals(listOf("Old", "New", "Renamed baseline"), pc.uploads.map { it.title })
+        assertEquals(pc.uploads[0].itemKey, pc.uploads[1].itemKey)
         assertEquals(0, engine.runOnce().uploaded)
+    }
+
+    @Test
+    fun itemThatCannotBeSent_isSkippedUntilItChanges() = runBlocking {
+        val broken = addDocument("Broken")
+        annotate(broken)
+        val huge = addDocument("Huge")
+        RandomAccessFile(huge.uriString, "rw").use { it.setLength(524_288_001L) }
+        val image = gallery.add("unreadable.jpg", "x")
+        syncDao.edit("IMAGE", image.toString())
+        File(gallery.folder, "1").delete()
+        var renders = 0
+        render = { renders++; throw OutOfMemoryError("page too large") }
+
+        assertEquals(SyncOutcome(0, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
+        assertEquals(3, syncDao.skippedCount())
+        engine.runOnce()
+        assertEquals(1, renders)
+        assertTrue(pc.uploads.isEmpty())
+
+        // On request it is tried again, and so it is once it has changed.
+        engine.queueAllExisting()
+        assertEquals(0, syncDao.skippedCount())
+        engine.runOnce()
+        assertEquals(2, renders)
+        assertEquals(3, syncDao.skippedCount())
+        render = { it.apply { writeText("%PDF1 fine") } }
+        repository.renameDocument(broken.id, "Fixed")
+        assertEquals(1, engine.runOnce().uploaded)
+        repository.deleteDocument(huge)
+        gallery.delete(image)
+        engine.runOnce()
+        assertEquals(0, syncDao.skippedCount())
+    }
+
+    @Test
+    fun refusalByThePc_staysPending() = runBlocking {
+        addDocument("A")
+        pc.answer = { UploadResult.REJECTED }
+        assertEquals(1, engine.runOnce().pending)
+        assertEquals(0, syncDao.skippedCount())
+        engine.runOnce()
+        assertEquals(2, pc.uploads.size)
     }
 
     @Test
@@ -168,7 +222,8 @@ class PcSyncEngineContentTest {
         addDocument("C")
         render = { throw IllegalStateException("bad page") }
         pc.answer = { if (it.title == "B") throw IOException("reset") else UploadResult.SAVED }
-        assertEquals(SyncOutcome(1, 0, 2, reachable = true, unauthorized = false), engine.runOnce())
+        assertEquals(SyncOutcome(1, 0, 1, reachable = true, unauthorized = false), engine.runOnce())
+        assertEquals(1, syncDao.skippedCount())
         assertEquals(listOf("B", "C"), pc.uploads.map { it.title })
     }
 

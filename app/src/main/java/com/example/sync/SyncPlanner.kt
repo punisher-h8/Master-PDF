@@ -36,7 +36,13 @@ object SyncPlanner {
         }
     }
 
-    /** The rows to store to send everything again, except what came from the PC. */
+    /** The row to store for an item that cannot be sent as it is. It is planned again once it changes. */
+    fun skipped(row: SyncItemEntity?, item: LocalItem): SyncItemEntity =
+        (row ?: newRow(item, "SKIPPED")).copy(
+            state = "SKIPPED", fingerprint = item.fingerprint, updatedAt = System.currentTimeMillis()
+        )
+
+    /** The rows to store to send everything again, skipped items included, except what came from the PC. */
     fun allAsPending(items: List<LocalItem>, registry: List<SyncItemEntity>): List<SyncItemEntity> {
         val rows = byKey(registry)
         val now = System.currentTimeMillis()

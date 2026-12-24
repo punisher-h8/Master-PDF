@@ -57,4 +57,8 @@ interface SyncDao {
 
     @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'PENDING'")
     suspend fun pendingCount(): Int
+
+    /** Items that cannot be sent as they are now: too large, or not readable. */
+    @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'SKIPPED'")
+    suspend fun skippedCount(): Int
 }

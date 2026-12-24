@@ -20,12 +20,12 @@ import java.security.MessageDigest
 /** Draws a document's strokes into a copy of it. Returns null if the document cannot be read. */
 internal typealias AnnotationRenderer = (PdfDocumentEntity, Map<Int, List<InkStroke>>, File) -> File?
 
-/** Changes when the file, the annotations or the lock of a document change. */
-internal fun pdfFingerprint(file: File, annotations: List<AnnotationStamp>, locked: Boolean): String {
+/** Changes when the file, the title, the annotations or the lock of a document change. */
+internal fun pdfFingerprint(file: File, title: String, annotations: List<AnnotationStamp>, locked: Boolean): String {
     val hash = if (annotations.isEmpty()) "0" else {
         sha256Hex(annotations.sortedBy { it.pageIndex }.joinToString(",") { "${it.pageIndex}:${it.updatedAt}" })
     }
-    return "${file.length()}:${file.lastModified()}:$hash:$locked"
+    return "${file.length()}:${file.lastModified()}:$hash:$locked:$title"
 }
 
 internal fun sha256Hex(text: String): String =
@@ -68,7 +68,7 @@ internal class PcSyncContent(
         val annotations = dao.getAnnotationStamps().groupBy { it.documentId }
         val documents = dao.getLocalDocuments().mapNotNull { doc ->
             val file = sharedFile(doc)?.takeIf { it.isFile } ?: return@mapNotNull null
-            val fingerprint = pdfFingerprint(file, annotations[doc.id].orEmpty(), doc.isLocked)
+            val fingerprint = pdfFingerprint(file, doc.title, annotations[doc.id].orEmpty(), doc.isLocked)
             LocalItem("PDF", doc.id.toString(), doc.title, fingerprint)
         }
         val images = registry.filter { it.kind == "IMAGE" }.mapNotNull { row ->
@@ -86,7 +86,7 @@ internal class PcSyncContent(
     suspend fun fingerprintOf(doc: PdfDocumentEntity): String {
         val annotations = dao.getAnnotationsForDocument(doc.id)
             .map { AnnotationStamp(it.documentId, it.pageIndex, it.updatedAt) }
-        return pdfFingerprint(File(doc.uriString), annotations, locked = false)
+        return pdfFingerprint(File(doc.uriString), doc.title, annotations, locked = false)
     }
 
     /** Whether an item that [items] left out was deleted, not just out of reach for the moment. */
@@ -96,7 +96,10 @@ internal class PcSyncContent(
         false
     }
 
-    /** The file to send for [item], or null if there is none. Pass it to [release] afterwards. */
+    /**
+     * The file to send for [item], or null if the item has gone since it was collected. Throws if it
+     * cannot be read. Pass the file to [release] afterwards.
+     */
     suspend fun fileFor(item: LocalItem): File? {
         if (item.kind == "IMAGE") return imageFile(item.localKey)
         // Read again: the document may have been locked since the items were collected.
@@ -104,8 +107,12 @@ internal class PcSyncContent(
         val file = sharedFile(doc)?.takeIf { it.isFile } ?: return null
         if (doc.isLocked) return file
         val strokes = repository.getAllStrokesMap(doc.id)
-        return if (strokes.values.all { it.isEmpty() }) file else renderAnnotated(doc, strokes, tempFile())
+        if (strokes.values.all { it.isEmpty() }) return file
+        return renderAnnotated(doc, strokes, tempFile()) ?: throw IOException("The document cannot be rendered")
     }
+
+    /** Whether a copy may have failed for lack of space, which says nothing about the item. */
+    fun isStorageLow() = cacheDir.usableSpace < LOW_STORAGE_BYTES
 
     fun release(file: File) {
         if (file.parentFile == cacheDir) file.delete()
@@ -174,4 +181,8 @@ internal class PcSyncContent(
     }
 
     private fun isContentUri(key: String) = key.startsWith("content:")
+
+    private companion object {
+        const val LOW_STORAGE_BYTES = 50L * 1024 * 1024
+    }
 }

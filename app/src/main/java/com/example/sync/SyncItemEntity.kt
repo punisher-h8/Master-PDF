@@ -15,7 +15,7 @@ data class SyncItemEntity(
     /** The last fingerprint seen and handled. */
     val fingerprint: String?,
     val sentSha256: String?,
-    /** `BASELINE`, `PENDING`, `SYNCED` or `FROM_PC`. */
+    /** `BASELINE`, `PENDING`, `SYNCED`, `FROM_PC`, or `SKIPPED` if it cannot be sent as it is. */
     val state: String,
     /** The document a PC_PDF became. Null if the PC's version could not be read, so nothing was imported. */
     val linkedDocId: Long? = null,

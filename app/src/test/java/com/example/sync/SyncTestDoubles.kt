@@ -152,7 +152,7 @@ class FakeGallery : ContentProvider() {
                 when (it) {
                     MediaStore.Images.Media._ID -> key
                     MediaStore.Images.Media.DISPLAY_NAME -> name
-                    MediaStore.Images.Media.SIZE -> File(folder, "$key").length()
+                    MediaStore.Images.Media.SIZE -> File(folder, "$key").length().coerceAtLeast(1)
                     else -> null
                 }
             })
