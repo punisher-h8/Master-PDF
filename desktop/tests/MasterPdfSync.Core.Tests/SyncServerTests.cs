@@ -191,8 +191,12 @@ public sealed class SyncServerTests : IAsyncLifetime
         var stopped = new TaskCompletionSource();
         var request = Put(new StalledContent(stopped.Task), new string('0', 64));
         var upload = _client.SendAsync(request);
+        var arriving = System.Diagnostics.Stopwatch.StartNew();
         while (!Directory.Exists(_temp.Paths.FilesDir) || Directory.GetFiles(_temp.Paths.FilesDir).Length == 0)
+        {
+            Assert.True(arriving.Elapsed < TimeSpan.FromSeconds(10), "The upload never reached the server.");
             await Task.Delay(20);
+        }
         var watch = System.Diagnostics.Stopwatch.StartNew();
 
         await _server.StopAsync();

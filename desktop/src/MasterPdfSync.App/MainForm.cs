@@ -119,7 +119,7 @@ internal sealed class MainForm : Form
         }
         _qr.Visible = _scanHint.Visible = _newCode.Visible = true;
         _placeholder.Visible = false;
-        Fill(_expiry, string.Format(UiText.CodeExpires, expiresAt.ToLocalTime().ToString("t")));
+        Fill(_expiry, string.Format(UiText.CodeExpires, UiText.Time(expiresAt)));
     }
 
     /// <summary>Says why there is no QR code to scan.</summary>
@@ -134,7 +134,7 @@ internal sealed class MainForm : Form
         var last = devices.Where(d => d.LastSeen is not null).MaxBy(d => d.LastSeen);
         _status.Text = last is null
             ? UiText.Waiting
-            : string.Format(UiText.LastSync, last.LastSeen!.Value.ToLocalTime().ToString("g"), last.Name);
+            : string.Format(UiText.LastSync, UiText.DateAndTime(last.LastSeen!.Value), last.Name);
         _firewall.Visible = devices.Count == 0;
 
         // Rebuilt only when the list changes, as every request from a phone ends up here.

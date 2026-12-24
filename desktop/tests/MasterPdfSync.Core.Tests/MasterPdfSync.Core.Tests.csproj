@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The app targets Windows Forms; its strings have no UI dependency and are tested here. -->
+    <Compile Include="..\..\src\MasterPdfSync.App\UiText.cs" Link="UiText.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\MasterPdfSync.Core\MasterPdfSync.Core.csproj" />
   </ItemGroup>
 

@@ -11,6 +11,13 @@ internal static class UiText
 
     public const string AppName = "Master PDF Sync";
 
+    // The Windows region may use another calendar, so dates are not formatted with it. Both of these
+    // cultures use the Gregorian one and Western digits.
+    private static CultureInfo Dates => CultureInfo.GetCultureInfo(Arabic ? "ar-EG" : "en-US");
+
+    public static string Time(DateTimeOffset when) => when.ToLocalTime().ToString("t", Dates);
+    public static string DateAndTime(DateTimeOffset when) => when.ToLocalTime().ToString("g", Dates);
+
     public static string ScanHint => T("امسح هذا الرمز من تطبيق Master PDF: الإعدادات ← ربط بالكمبيوتر",
         "Scan this code from the Master PDF app: Settings → Link to computer");
     public static string CodeExpires => T("ينتهي الرمز في {0}", "Code expires at {0}");
