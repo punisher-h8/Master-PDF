@@ -5,8 +5,9 @@ namespace MasterPdfSync.App;
 
 internal static class Program
 {
-    private const string MutexName = @"Global\MasterPdfSync";
-    private const string ShowEventName = @"Global\MasterPdfSync.Show";
+    // Local: each Windows user who is signed in can run their own.
+    private const string MutexName = @"Local\MasterPdfSync";
+    private const string ShowEventName = @"Local\MasterPdfSync.Show";
 
     [STAThread]
     private static void Main(string[] args)
