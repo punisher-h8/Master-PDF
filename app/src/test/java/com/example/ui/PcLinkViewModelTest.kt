@@ -19,7 +19,7 @@ import com.example.sync.PcEndpoint
 import com.example.sync.PcStatus
 import com.example.sync.PcSyncContent
 import com.example.sync.PcSyncEngine
-import com.example.sync.PullBackoff
+import com.example.sync.RetryBackoff
 import com.example.sync.ShadowOpenNetwork
 import com.example.sync.SyncItemEntity
 import com.example.sync.TestHttpsServer
@@ -92,7 +92,8 @@ class PcLinkViewModelTest {
             clientFactory = { _, _ -> pc },
             findEndpoint = { _, _ -> finds++; onFind(); found },
             content = PcSyncContent(context, repository, dao) { _, _, _ -> null },
-            backoff = PullBackoff { 0L },
+            backoff = RetryBackoff { 0L },
+            uploadBackoff = RetryBackoff { 0L },
             outOfMemory = mutableSetOf(),
             background = CoroutineScope(Dispatchers.Unconfined)
         )

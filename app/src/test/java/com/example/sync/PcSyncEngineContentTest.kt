@@ -81,7 +81,8 @@ class PcSyncEngineContentTest {
             clientFactory = { _, _ -> pc },
             findEndpoint = { _, _ -> found },
             content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
-            backoff = PullBackoff { clock },
+            backoff = RetryBackoff { clock },
+            uploadBackoff = RetryBackoff { clock },
             outOfMemory = mutableSetOf(),
             background = CoroutineScope(Dispatchers.Unconfined)
         )
@@ -233,6 +234,7 @@ class PcSyncEngineContentTest {
         pc.answer = { UploadResult.REJECTED }
         assertEquals(1, engine.runOnce().pending)
         assertEquals(0, syncDao.skippedCount())
+        clock += 60_000L
         engine.runOnce()
         assertEquals(2, pc.uploads.size)
     }
@@ -243,8 +245,48 @@ class PcSyncEngineContentTest {
         pc.answer = { UploadResult.BUSY }
         assertEquals(SyncOutcome(0, 0, 1, reachable = true, unauthorized = false), engine.runOnce())
         pc.answer = { UploadResult.SAVED }
+        clock += 60_000L
         assertEquals(SyncOutcome(1, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
         assertEquals(0, engine.runOnce().uploaded)
+    }
+
+    @Test
+    fun busyFile_isSentLessAndLessOften_andHoldsUpNothing() = runBlocking {
+        val open = addDocument("Open on the PC")
+        pc.answer = { if (it.title.startsWith("Open")) UploadResult.BUSY else UploadResult.SAVED }
+        engine.runOnce()
+        fun tries() = pc.uploads.count { it.title.startsWith("Open") }
+
+        for ((earlier, minutes) in listOf(1, 2, 4, 8, 16, 32, 60, 60).withIndex()) {
+            clock += minutes * 60_000L - 1
+            assertEquals(1, engine.runOnce().pending)
+            assertEquals("still waiting for $minutes minutes", earlier + 1, tries())
+            clock += 1
+            engine.runOnce()
+            assertEquals("tried after $minutes minutes", earlier + 2, tries())
+        }
+
+        // Another document goes at once, and so does this one after a change or on request.
+        addDocument("New")
+        assertEquals(1, engine.runOnce().uploaded)
+        val before = tries()
+        repository.renameDocument(open.id, "Open, renamed")
+        engine.runOnce()
+        assertEquals(before + 1, tries())
+        engine.runOnce()
+        assertEquals(before + 1, tries())
+        engine.runOnce(manual = true)
+        assertEquals(before + 2, tries())
+    }
+
+    @Test
+    fun pcGoneDuringAnUpload_doesNotHoldTheItemBack() = runBlocking {
+        addDocument("A")
+        pc.answer = { pc.status = PcStatus.UNREACHABLE; throw IOException("reset") }
+        engine.runOnce()
+        pc.status = PcStatus.OK
+        pc.answer = { UploadResult.SAVED }
+        assertEquals(1, engine.runOnce().uploaded)
     }
 
     @Test
@@ -614,7 +656,8 @@ class PcSyncEngineContentTest {
             clientFactory = { _, _ -> pc },
             findEndpoint = { _, _ -> answer.await() },
             content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
-            backoff = PullBackoff { clock },
+            backoff = RetryBackoff { clock },
+            uploadBackoff = RetryBackoff { clock },
             outOfMemory = mutableSetOf(),
             background = CoroutineScope(Dispatchers.Unconfined)
         )
@@ -691,7 +734,8 @@ class PcSyncEngineContentTest {
         clientFactory = { link, endpoint -> PcSyncClient(link, endpoint) },
         findEndpoint = { _, _ -> found },
         content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
-        backoff = PullBackoff { clock },
+        backoff = RetryBackoff { clock },
+            uploadBackoff = RetryBackoff { clock },
         outOfMemory = mutableSetOf(),
         background = CoroutineScope(Dispatchers.Unconfined)
     )

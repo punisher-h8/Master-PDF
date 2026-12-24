@@ -49,7 +49,8 @@ class PcSyncEngine internal constructor(
     private val clientFactory: (PcLink, PcEndpoint) -> PcSyncApi,
     private val findEndpoint: suspend (Context, PcLink) -> PcEndpoint?,
     private val content: PcSyncContent,
-    private val backoff: PullBackoff = pullBackoff,
+    private val backoff: RetryBackoff = pullBackoff,
+    private val uploadBackoff: RetryBackoff = sharedUploadBackoff,
     /** Items there was not enough memory to prepare, once, as kind, key and fingerprint. */
     private val outOfMemory: MutableSet<Triple<String, String, String>> = outOfMemoryItems,
     /** For what nobody waits for. */
@@ -78,7 +79,7 @@ class PcSyncEngine internal constructor(
     /**
      * One pass in both directions. What fails is left for the next pass and does not hold up the rest.
      * A [manual] pass, asked for by the user, runs even with automatic sync switched off, and retries at
-     * once what failed to download before. [onProgress] is told how many of the items to send have been
+     * once what failed before. [onProgress] is told how many of the items to send have been
      * sent: before the first and after each. [onSent] is called when the sending is over and the PC's
      * files are next.
      */
@@ -88,12 +89,16 @@ class PcSyncEngine internal constructor(
         onProgress: (sent: Int, total: Int) -> Unit = { _, _ -> }
     ): SyncOutcome = withContext(Dispatchers.IO) {
         passes.withLock {
-            if (manual) backoff.clear()
+            if (manual) {
+                backoff.clear()
+                uploadBackoff.clear()
+            }
             content.clearCache()
             repository.deleteStagingFiles()
             val link = prefs.pcLinkFlow.first()?.takeIf { it.allows(manual) }
                 ?: return@withLock outcome(Progress(), reachable = false)
-            val planned = markPending()
+            // Those held back stay pending.
+            val planned = markPending().filterNot { uploadBackoff.isWaiting(backoffKey(it), it.fingerprint) }
             val endpoint = findEndpoint(app, link) ?: return@withLock outcome(Progress(), reachable = false)
 
             val client = clientFactory(link, endpoint)
@@ -273,6 +278,12 @@ class PcSyncEngine internal constructor(
                 } finally {
                     ready?.let { content.release(it.file) }
                 }
+                if (result == UploadResult.SAVED || result == UploadResult.UNCHANGED) {
+                    uploadBackoff.succeeded(backoffKey(item))
+                } else if (ready != null && stop == null && result != UploadResult.UNAUTHORIZED) {
+                    // Sent in full for nothing, a file open on the PC for example.
+                    uploadBackoff.failed(backoffKey(item), item.fingerprint)
+                }
                 SyncPlanner.afterUpload(syncDao.find(item.kind, item.localKey), item, result, ready?.sha256.orEmpty())
                     ?: return Stop.UNAUTHORIZED
             }
@@ -446,7 +457,8 @@ class PcSyncEngine internal constructor(
         private val passes = Mutex()
 
         // Kept between passes, each of which has its own engine. An app restart forgets it.
-        private val pullBackoff = PullBackoff(SystemClock::elapsedRealtime)
+        private val pullBackoff = RetryBackoff(SystemClock::elapsedRealtime)
+        private val sharedUploadBackoff = RetryBackoff(SystemClock::elapsedRealtime)
         private val outOfMemoryItems: MutableSet<Triple<String, String, String>> = ConcurrentHashMap.newKeySet()
 
         fun create(context: Context): PcSyncEngine {
@@ -455,6 +467,8 @@ class PcSyncEngine internal constructor(
             val repository = PdfRepository(app, database.pdfDao())
             return PcSyncEngine(app, repository, database.pdfDao(), database.syncDao(), AppPreferencesRepository(app))
         }
+
+        private fun backoffKey(item: LocalItem) = "${item.kind}:${item.localKey}"
 
         // The PC takes only plain characters in a key, which a content URI is not made of.
         private fun wireKey(item: LocalItem) = if (item.kind == "PDF") item.localKey else sha256Hex(item.localKey)
