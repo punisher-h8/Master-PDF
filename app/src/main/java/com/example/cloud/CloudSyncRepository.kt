@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.io.IOException
 import java.util.UUID
 
 class CloudSyncRepository(
@@ -302,6 +303,17 @@ class CloudSyncRepository(
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
+    }
+
+    /** Whether the user has this project. Throws an IOException if that cannot be told right now. */
+    suspend fun hasProject(userId: String, projectId: String): Boolean = try {
+        db.collection("users").document(requireMatchingUid(userId)).collection("projects").document(projectId)
+            .get().await().exists()
+    } catch (e: FirebaseFirestoreException) {
+        // The message could name the user.
+        throw IOException("Firestore: ${e.code}")
+    } catch (e: IllegalStateException) {
+        throw IOException("No longer signed in")
     }
 
     suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {

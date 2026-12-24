@@ -10,8 +10,10 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.drive.DriveProblem
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 
@@ -84,6 +86,14 @@ data class PcLink(
         "PcLink(pcName=$pcName, port=$port, qrHosts=$qrHosts, lastHost=$lastHost, enabled=$enabled, revoked=$revoked, token=<redacted>)"
 }
 
+/** One user's PDF backup to Drive. */
+data class DriveBackupSettings(
+    /** The user's switch. Null if it was never touched on this phone. */
+    val enabled: Boolean? = null,
+    val lastBackupAt: Long? = null,
+    val problem: DriveProblem? = null
+)
+
 class AppPreferencesRepository(private val context: Context) {
 
     private object Keys {
@@ -108,6 +118,12 @@ class AppPreferencesRepository(private val context: Context) {
         val PC_PAIRED_AT = longPreferencesKey("pc_link_paired_at")
         val PC_REVOKED = booleanPreferencesKey("pc_link_revoked")
         val PC_LAST_SYNC = longPreferencesKey("pc_link_last_sync")
+        val OLD_UPLOADS_CANCELLED = booleanPreferencesKey("firebase_uploads_cancelled")
+
+        // Per user, by Firebase uid.
+        fun driveEnabled(uid: String) = booleanPreferencesKey("drive_backup_enabled_$uid")
+        fun driveLastBackup(uid: String) = longPreferencesKey("drive_backup_last_$uid")
+        fun driveProblem(uid: String) = stringPreferencesKey("drive_backup_problem_$uid")
     }
 
     val settingsFlow: Flow<AppearanceSettings> = context.masterPdfDataStore.data.map { prefs ->
@@ -262,5 +278,47 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setPcSyncEnabled(enabled: Boolean) {
         context.masterPdfDataStore.edit { if (it[Keys.PC_TOKEN] != null) it[Keys.PC_ENABLED] = enabled }
+    }
+
+    fun driveBackupFlow(uid: String): Flow<DriveBackupSettings> = context.masterPdfDataStore.data.map { prefs ->
+        DriveBackupSettings(
+            enabled = prefs[Keys.driveEnabled(uid)],
+            lastBackupAt = prefs[Keys.driveLastBackup(uid)],
+            problem = DriveProblem.entries.firstOrNull { it.name == prefs[Keys.driveProblem(uid)] }
+        )
+    }.distinctUntilChanged()
+
+    /** What went wrong before says nothing about the time after the switch. */
+    suspend fun setDriveBackupEnabled(uid: String, enabled: Boolean) {
+        context.masterPdfDataStore.edit {
+            it[Keys.driveEnabled(uid)] = enabled
+            it.remove(Keys.driveProblem(uid))
+        }
+    }
+
+    suspend fun setDriveLastBackup(uid: String, at: Long) {
+        context.masterPdfDataStore.edit { it[Keys.driveLastBackup(uid)] = at }
+    }
+
+    suspend fun setDriveProblem(uid: String, problem: DriveProblem?) {
+        context.masterPdfDataStore.edit {
+            if (problem == null) it.remove(Keys.driveProblem(uid)) else it[Keys.driveProblem(uid)] = problem.name
+        }
+    }
+
+    internal suspend fun clearDriveBackup(uid: String) {
+        context.masterPdfDataStore.edit {
+            it.remove(Keys.driveEnabled(uid))
+            it.remove(Keys.driveLastBackup(uid))
+            it.remove(Keys.driveProblem(uid))
+        }
+    }
+
+    /** Whether the uploads that versions up to 1.1.0 queued for Firebase Storage were cancelled. */
+    suspend fun oldUploadsCancelled(): Boolean =
+        context.masterPdfDataStore.data.first()[Keys.OLD_UPLOADS_CANCELLED] ?: false
+
+    suspend fun setOldUploadsCancelled() {
+        context.masterPdfDataStore.edit { it[Keys.OLD_UPLOADS_CANCELLED] = true }
     }
 }
