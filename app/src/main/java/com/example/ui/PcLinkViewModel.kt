@@ -95,6 +95,25 @@ class PcLinkWork(val scope: CoroutineScope) {
     fun reached(link: PcLink, reachable: Boolean?) =
         status.update { it.copy(checkedPairing = link.pairedAt, reachable = reachable) }
 
+    // For the app lock, which closes when the scanner covers the app. All on the main thread.
+    private var scanning = false
+    private var returnAfterUnlock = false
+
+    fun scanStarted() {
+        scanning = true
+    }
+
+    fun scanEnded() {
+        scanning = false
+    }
+
+    fun appLocked() {
+        if (scanning) returnAfterUnlock = true
+    }
+
+    /** True once, if the lock closed on a scan and the screen it was started from should be shown again. */
+    fun takeReturn(): Boolean = returnAfterUnlock.also { returnAfterUnlock = false }
+
     /** Runs [work] unless something else is in progress. */
     fun run(activity: PcLinkActivity, work: suspend () -> Unit) {
         val before = status.getAndUpdate {
@@ -199,7 +218,9 @@ class PcLinkViewModel internal constructor(
         work.show(null)
         val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
         val scanner = GmsBarcodeScanning.getClient(activity, options)
+        work.scanStarted()
         scanner.startScan()
+            .addOnCompleteListener { work.scanEnded() }
             .addOnSuccessListener { onScanned(it.rawValue) }
             .addOnFailureListener { e ->
                 if (onScanFailed(e)) {

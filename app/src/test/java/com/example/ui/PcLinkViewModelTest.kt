@@ -270,6 +270,23 @@ class PcLinkViewModelTest {
     }
 
     @Test
+    fun aLockDuringAScan_bringsTheUserBackToTheScreenOnce() {
+        work.appLocked() // No scanner was open.
+        assertFalse(work.takeReturn())
+
+        work.scanStarted()
+        work.scanEnded()
+        work.appLocked()
+        assertFalse(work.takeReturn())
+
+        work.scanStarted()
+        work.appLocked() // The scanner covered the app.
+        work.scanEnded()
+        assertTrue(work.takeReturn())
+        assertFalse(work.takeReturn())
+    }
+
+    @Test
     fun syncNow_reportsWhatItFound() {
         linked()
         addDocument("A")

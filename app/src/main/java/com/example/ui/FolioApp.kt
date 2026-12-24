@@ -295,6 +295,7 @@ fun MasterPdfRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && lockEnabled) {
                 isUnlocked = false
+                PcLinkWork.shared.appLocked()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1411,6 +1412,14 @@ fun FolioApp(
                                     }
                                 }
                             )
+                        }
+                    }
+
+                    // Back from the app lock that a QR scan set off, to the screen that shows its result.
+                    // Here, after the NavHost, so that there is a graph to navigate in.
+                    LaunchedEffect(Unit) {
+                        if (PcLinkWork.shared.takeReturn()) {
+                            navController.navigate(FolioRoutes.PC_LINK) { launchSingleTop = true }
                         }
                     }
                 }
