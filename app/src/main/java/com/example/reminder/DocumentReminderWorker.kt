@@ -51,7 +51,7 @@ class DocumentReminderWorker(appContext: Context, params: WorkerParameters) : Co
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(R.drawable.ic_stat_document)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(title)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
