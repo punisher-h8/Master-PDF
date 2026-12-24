@@ -37,3 +37,19 @@ fun addNetwork(context: Context, vararg transports: Int) {
 }
 
 fun addWifiNetwork(context: Context) = addNetwork(context, NetworkCapabilities.TRANSPORT_WIFI)
+
+/** Puts a VPN over the networks already there, as the default one. */
+@Suppress("DEPRECATION")
+fun addActiveVpn(context: Context) {
+    val shadow = shadowOf(context.getSystemService(ConnectivityManager::class.java))
+    val info = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+        null, ConnectivityManager.TYPE_VPN, 0, true, true
+    )
+    // Robolectric finds the active network by the type of the active network info.
+    val network = ShadowNetwork.newInstance(ConnectivityManager.TYPE_VPN)
+    val capabilities = ShadowNetworkCapabilities.newInstance()
+    shadowOf(capabilities).addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+    shadow.addNetwork(network, info)
+    shadow.setNetworkCapabilities(network, capabilities)
+    shadow.setActiveNetworkInfo(info)
+}

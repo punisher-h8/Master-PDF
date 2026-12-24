@@ -59,9 +59,15 @@ fun pinnedConnection(url: URL, fingerprintHex: String, network: Network? = null)
     }
 }
 
+/** Whether this app's traffic goes through a VPN by default. */
+fun isVpnActive(context: Context): Boolean {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+    return manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+}
+
 /**
- * The Wi-Fi or Ethernet network, if there is one. Requests to the PC go through it or not at all:
- * Android sends them over mobile data when the Wi-Fi has no internet.
+ * The Wi-Fi or Ethernet network, if there is one. Requests to the PC need it, and go through it
+ * unless a VPN forbids that: Android sends them over mobile data when the Wi-Fi has no internet.
  */
 @Suppress("DEPRECATION") // allNetworks: a one-off lookup, a network callback would be overkill.
 fun lanNetwork(context: Context): Network? {

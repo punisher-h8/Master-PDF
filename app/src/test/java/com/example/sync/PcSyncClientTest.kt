@@ -28,6 +28,7 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.ConnectException
 import java.net.SocketException
 import java.net.URL
 import java.security.MessageDigest
@@ -166,7 +167,7 @@ class PcSyncClientTest {
         }
         assertEquals(emptyList<Network?>(), tried)
 
-        // Nor when the Wi-Fi is there but refuses, as under a VPN that forbids going around it.
+        // Nor when the Wi-Fi is there but refuses.
         addWifiNetwork(context)
         val refused = fakeClient(context) { url, network ->
             tried.add(network)
@@ -174,6 +175,33 @@ class PcSyncClientTest {
         }
         assertEquals(PcStatus.UNREACHABLE, refused.checkStatus())
         assertNotNull(tried.single())
+    }
+
+    @Test
+    fun aVpnThatForbidsGoingAroundIt_isUsed_butOnlyWithWifi() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tried = mutableListOf<Network?>()
+        fun client(error: IOException) = fakeClient(context) { url, network ->
+            tried.add(network)
+            FakeConnection(url, connectError = if (network != null) error else null)
+        }
+        addWifiNetwork(context)
+        addActiveVpn(context)
+        assertEquals(PcStatus.OK, client(SocketException("EPERM")).checkStatus())
+        assertEquals(2, tried.size)
+        assertNotNull(tried[0])
+        assertNull(tried[1])
+
+        // The PC being off is no reason to go through the VPN.
+        tried.clear()
+        assertEquals(PcStatus.UNREACHABLE, client(ConnectException("refused")).checkStatus())
+        assertEquals(1, tried.size)
+
+        tried.clear()
+        noNetwork(context)
+        addActiveVpn(context)
+        assertEquals(PcStatus.UNREACHABLE, client(SocketException("EPERM")).checkStatus())
+        assertEquals(emptyList<Network?>(), tried)
     }
 
     @Test

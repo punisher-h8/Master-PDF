@@ -18,6 +18,8 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.ConnectException
+import java.net.SocketException
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
@@ -329,10 +331,17 @@ private suspend fun <T> call(
         }
     }
     try {
-        // Never the default network instead: that could be mobile data or a VPN.
+        // Never without Wi-Fi: the default network could be mobile data.
         val network = context?.let { lanNetwork(it) ?: throw IOException("No Wi-Fi") }
-        val opened = open(network).also(current::set)
-        opened.connect()
+        var opened = open(network).also(current::set)
+        try {
+            opened.connect()
+        } catch (e: SocketException) {
+            // A VPN can forbid going around it, and may still let its users reach the LAN.
+            if (e is ConnectException || context == null || !isVpnActive(context)) throw e
+            opened = open(null).also(current::set)
+            opened.connect()
+        }
         ensureActive()
         exchange(opened)
     } catch (e: IOException) {
