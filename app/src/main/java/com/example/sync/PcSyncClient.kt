@@ -21,6 +21,7 @@ import java.io.OutputStream
 import java.net.SocketException
 import java.net.URL
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 
@@ -35,6 +36,9 @@ class PcUnauthorizedException : IOException("The PC removed this link")
 
 private const val CONNECT_TIMEOUT_MS = 4_000
 private const val READ_TIMEOUT_MS = 60_000
+
+/** Makes the unconnected connection for a URL, pinned fingerprint and network. */
+internal typealias Connector = (URL, String, Network?) -> HttpsURLConnection
 private const val MAX_BYTES = 500L * 1024 * 1024
 
 // What can stand in a URL path segment as it is. The PC limits item keys to 200 characters.
@@ -42,10 +46,20 @@ private val SAFE_SEGMENT = Regex("[A-Za-z0-9._~-]{1,200}")
 private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
 
 /**
- * The PC's HTTPS API (`SyncServer` on the PC side), at one of its addresses. Pass a [context] so
+ * The PC's HTTPS API (`SyncServer` on the PC side), at one of its endpoints. Pass a [context] so
  * that requests go over Wi-Fi. Nothing about a request is logged.
  */
-class PcSyncClient(private val link: PcLink, private val host: String, private val context: Context? = null) {
+class PcSyncClient internal constructor(
+    private val link: PcLink,
+    private val endpoint: PcEndpoint,
+    private val context: Context?,
+    private val connectTimeoutMs: Int,
+    private val readTimeoutMs: Int,
+    private val connector: Connector = ::pinnedConnection
+) {
+    constructor(link: PcLink, endpoint: PcEndpoint, context: Context? = null) :
+        this(link, endpoint, context, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
+
 
     suspend fun status(): Boolean = checkStatus() == PcStatus.OK
 
@@ -159,8 +173,7 @@ class PcSyncClient(private val link: PcLink, private val host: String, private v
                     total <= MAX_BYTES &&
                         (declared == null || total == declared) &&
                         (expectedSha256 == null || sha.equals(expectedSha256, ignoreCase = true)) &&
-                        // Android replaces the target in the rename; Windows, where tests run, does not.
-                        (temp.renameTo(target) || (target.delete() && temp.renameTo(target)))
+                        moveIntoPlace(temp, target)
                 } finally {
                     temp.delete()
                 }
@@ -184,23 +197,31 @@ class PcSyncClient(private val link: PcLink, private val host: String, private v
         path: String,
         configure: HttpsURLConnection.() -> Unit = {},
         exchange: suspend CoroutineScope.(HttpsURLConnection) -> T
-    ): T = call(URL("https", host, link.port, path), link.fingerprintHex, context, {
-        requestMethod = method
-        setRequestProperty("Authorization", "Bearer ${link.deviceToken}")
-        configure()
-    }, exchange)
+    ): T {
+        val url = URL("https", endpoint.host, endpoint.port, path)
+        return call(url, link.fingerprintHex, context, connector, {
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            requestMethod = method
+            setRequestProperty("Authorization", "Bearer ${link.deviceToken}")
+            configure()
+        }, exchange)
+    }
 
     companion object {
         /** Exchanges the one-time code for a token. Returns null if that fails. */
         suspend fun pair(
             payload: PairingPayload,
-            host: String,
+            endpoint: PcEndpoint,
             deviceName: String,
             context: Context? = null
         ): PcLink? = try {
             val body = JSONObject().put("code", payload.code).put("deviceName", deviceName)
                 .toString().toByteArray(Charsets.UTF_8)
-            call(URL("https", host, payload.port, "/v1/pair"), payload.fingerprintHex, context, {
+            val url = URL("https", endpoint.host, endpoint.port, "/v1/pair")
+            call(url, payload.fingerprintHex, context, ::pinnedConnection, {
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
                 doOutput = true
@@ -213,9 +234,9 @@ class PcSyncClient(private val link: PcLink, private val host: String, private v
                     pcName = json { answer.getString("pcName") },
                     fingerprintHex = payload.fingerprintHex,
                     deviceToken = json { answer.getString("token") },
-                    port = payload.port,
+                    port = endpoint.port,
                     qrHosts = payload.hosts,
-                    lastHost = host,
+                    lastHost = endpoint.host,
                     enabled = true,
                     pairedAt = System.currentTimeMillis()
                 )
@@ -227,6 +248,23 @@ class PcSyncClient(private val link: PcLink, private val host: String, private v
 }
 
 private fun isSafeSegment(value: String) = SAFE_SEGMENT.matches(value) && value != "." && value != ".."
+
+/**
+ * Renames [source] to [target]. Android replaces an existing target in that one step. Where a rename
+ * cannot, the old file is moved aside first and put back if the new one still does not get there.
+ */
+internal fun moveIntoPlace(source: File, target: File, rename: (File, File) -> Boolean = File::renameTo): Boolean {
+    if (rename(source, target)) return true
+    if (!target.exists()) return false
+    val aside = File(target.absoluteFile.parentFile, ".pc-sync-${UUID.randomUUID()}.old")
+    if (!rename(target, aside)) return false
+    if (rename(source, target)) {
+        aside.delete()
+        return true
+    }
+    rename(aside, target)
+    return false
+}
 
 // The statuses that answer an upload for good; null for anything else.
 private fun refusal(code: Int): UploadResult? = when (code) {
@@ -241,12 +279,11 @@ private suspend fun <T> call(
     url: URL,
     fingerprintHex: String,
     context: Context?,
+    connector: Connector,
     configure: HttpsURLConnection.() -> Unit,
     exchange: suspend CoroutineScope.(HttpsURLConnection) -> T
 ): T = withContext(Dispatchers.IO) {
-    fun open(network: Network?) = pinnedConnection(url, fingerprintHex, network).apply {
-        connectTimeout = CONNECT_TIMEOUT_MS
-        readTimeout = READ_TIMEOUT_MS
+    fun open(network: Network?) = connector(url, fingerprintHex, network).apply {
         useCaches = false
         configure()
     }

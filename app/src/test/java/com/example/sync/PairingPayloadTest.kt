@@ -39,6 +39,21 @@ class PairingPayloadTest {
         assertNull(PairingPayload.parse("hello"))
     }
 
+    // Only private IPv4 addresses, never names that would have to be looked up.
+    @Test
+    fun parse_keepsOnlyLanAddresses() {
+        val lan = listOf("10.1.2.3", "172.16.0.1", "172.31.255.254", "192.168.1.5", "169.254.3.4")
+        val other = listOf(
+            "8.8.8.8", "172.15.0.1", "172.32.0.1", "192.169.0.1", "127.0.0.1", "pc.local", "example.com",
+            "fe80::1", "10.0.0", "10.0.0.256", "010.0.0.1", " 10.0.0.1", "10.0.0.1/x", ""
+        )
+        val hosts = (lan + other).joinToString(",") { "\"$it\"" }
+        val text = json().replace("[\"192.168.1.5\"]", "[$hosts]")
+        assertEquals(lan, PairingPayload.parse(text)!!.hosts)
+        // With none left the code is still good: mDNS finds the PC.
+        assertEquals(emptyList<String>(), PairingPayload.parse(text.replace(hosts, "\"8.8.8.8\""))!!.hosts)
+    }
+
     @Test
     fun parse_rejectsBadPortAndMissingKeys() {
         assertNull(PairingPayload.parse(json(port = "0")))

@@ -2,6 +2,7 @@ package com.example.sync
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.nsd.NsdServiceInfo
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppPreferencesRepository
 import kotlinx.coroutines.flow.first
@@ -13,6 +14,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.net.InetAddress
+import java.net.ServerSocket
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -20,13 +23,57 @@ class PcDiscoveryOrderTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
+    private fun at(host: String, port: Int = 53320) = PcEndpoint(host, port)
+
     @Test
     fun hostOrder_prefersLastKnownThenNsdThenQr() {
-        assertEquals(
-            listOf("10.0.0.9", "10.0.0.7", "192.168.1.5"),
-            PcDiscovery.hostOrder("10.0.0.9", listOf("10.0.0.7", "10.0.0.9"), listOf("192.168.1.5"))
+        val order = PcDiscovery.probeOrder(
+            "10.0.0.9", 53320,
+            listOf(at("10.0.0.7", 53321), at("10.0.0.9")),
+            listOf("192.168.1.5", "10.0.0.9")
         )
-        assertEquals(listOf("192.168.1.5"), PcDiscovery.hostOrder(null, emptyList(), listOf("192.168.1.5")))
+        assertEquals(listOf(at("10.0.0.9"), at("10.0.0.7", 53321), at("192.168.1.5")), order.likely)
+        // Then the same machines on the other ports the PC may have moved to.
+        val others = (53317..53327).filter { it != 53320 }
+        assertEquals(others.map { at("10.0.0.9", it) } + others.map { at("192.168.1.5", it) }, order.otherPorts)
+    }
+
+    @Test
+    fun probeOrder_withoutLastHost_usesQrHosts_andNeverRepeats() {
+        val order = PcDiscovery.probeOrder(null, 53317, listOf(at("192.168.1.5", 53318)), listOf("192.168.1.5"))
+        assertEquals(listOf(at("192.168.1.5", 53318), at("192.168.1.5", 53317)), order.likely)
+        assertEquals((53319..53327).map { at("192.168.1.5", it) }, order.otherPorts)
+    }
+
+    @Test
+    fun nsdService_isTakenOnlyWithTheFingerprintAndALanAddress() {
+        fun service(fp: String?, host: String) = NsdServiceInfo().apply {
+            if (fp != null) setAttribute("fp", fp)
+            @Suppress("DEPRECATION")
+            setHost(InetAddress.getByName(host))
+            port = 53319
+        }
+        val prefix = "0123456789abcdef"
+        assertEquals(at("192.168.1.5", 53319), PcDiscovery.endpointOf(service(prefix.uppercase(), "192.168.1.5"), prefix))
+        assertNull(PcDiscovery.endpointOf(service("f".repeat(16), "192.168.1.5"), prefix))
+        assertNull(PcDiscovery.endpointOf(service(null, "192.168.1.5"), prefix))
+        assertNull(PcDiscovery.endpointOf(service(prefix, "8.8.8.8"), prefix))
+    }
+
+    @Test
+    fun movedPort_isFound_andSaved() = runBlocking {
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+        val prefs = AppPreferencesRepository(context)
+        val deadPort = ServerSocket(0).use { it.localPort }
+        TestHttpsServer(53317..53327).use { server ->
+            server.handler = { exchange, _ -> exchange.reply(200) }
+            val link = server.link().copy(port = deadPort, lastHost = "127.0.0.1")
+            prefs.setPcLink(link)
+
+            assertEquals(at("127.0.0.1", server.port), PcDiscovery.findReachableEndpoint(context, link))
+            assertEquals(link.copy(port = server.port), prefs.pcLinkFlow.first())
+        }
+        prefs.setPcLink(null)
     }
 
     // One test for the whole stored link: the DataStore is a process-wide singleton.
@@ -36,7 +83,7 @@ class PcDiscoveryOrderTest {
         shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
         val prefs = AppPreferencesRepository(context)
         prefs.setPcLink(null)
-        prefs.setPcLastHost("10.0.0.1")
+        prefs.setPcLastEndpoint("10.0.0.1", 53318)
         assertNull(prefs.pcLinkFlow.first())
 
         TestHttpsServer().use { server ->
@@ -48,11 +95,11 @@ class PcDiscoveryOrderTest {
             assertEquals(false, prefs.pcLinkFlow.first()!!.enabled)
 
             // A PC that no longer accepts the token is still found.
-            assertEquals("127.0.0.1", PcDiscovery.findReachableHost(context, link))
+            assertEquals(at("127.0.0.1", server.port), PcDiscovery.findReachableEndpoint(context, link))
             assertEquals("127.0.0.1", prefs.pcLinkFlow.first()!!.lastHost)
 
             // Some other server at the address is not this PC.
-            assertNull(PcDiscovery.findReachableHost(context, server.link("0".repeat(64))))
+            assertNull(PcDiscovery.findReachableEndpoint(context, server.link("0".repeat(64))))
         }
 
         prefs.setPcLink(null)

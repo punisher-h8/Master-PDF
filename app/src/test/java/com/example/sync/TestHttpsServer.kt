@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import java.io.File
+import java.net.BindException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.security.KeyStore
@@ -14,7 +15,7 @@ import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 
 /** A local HTTPS server with a throwaway self-signed certificate made by keytool when the tests run. */
-class TestHttpsServer : AutoCloseable {
+class TestHttpsServer(ports: Iterable<Int> = listOf(0)) : AutoCloseable {
 
     class Request(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray) {
         fun header(name: String): String? = headers[name.lowercase()]
@@ -26,12 +27,8 @@ class TestHttpsServer : AutoCloseable {
     @Volatile
     var handler: (HttpExchange, Request) -> Unit = { exchange, _ -> exchange.reply(404) }
 
-    /** False to answer without taking the body, as the PC does when it refuses an upload. */
-    @Volatile
-    var readsBody = true
-
     private val executor = Executors.newCachedThreadPool()
-    private val server = HttpsServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0).apply {
+    private val server = bind(ports).apply {
         val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         keys.init(keyStore, PASSWORD)
         val context = SSLContext.getInstance("TLS")
@@ -43,12 +40,24 @@ class TestHttpsServer : AutoCloseable {
                 exchange.requestMethod,
                 exchange.requestURI.rawPath + (exchange.requestURI.rawQuery?.let { "?$it" } ?: ""),
                 exchange.requestHeaders.entries.associate { it.key.lowercase() to it.value.first() },
-                if (readsBody) exchange.requestBody.readBytes() else ByteArray(0)
+                exchange.requestBody.readBytes()
             )
             requests.add(request)
             handler(exchange, request)
         }
         start()
+    }
+
+    // The first of the ports that is free.
+    private fun bind(ports: Iterable<Int>): HttpsServer {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        return ports.firstNotNullOf { port ->
+            try {
+                HttpsServer.create(InetSocketAddress(loopback, port), 0)
+            } catch (e: BindException) {
+                null
+            }
+        }
     }
 
     val port: Int get() = server.address.port

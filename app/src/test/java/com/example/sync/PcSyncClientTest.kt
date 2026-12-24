@@ -1,5 +1,8 @@
 package com.example.sync
 
+import android.content.Context
+import android.net.Network
+import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -10,6 +13,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -21,11 +25,17 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.URL
 import java.security.MessageDigest
+import java.security.cert.Certificate
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -35,7 +45,7 @@ class PcSyncClientTest {
     val folder = TemporaryFolder()
 
     private val server = TestHttpsServer()
-    private val client = PcSyncClient(server.link(), "127.0.0.1")
+    private val client = PcSyncClient(server.link(), PcEndpoint("127.0.0.1", server.port))
     private val content = "%PDF-1.7 test".toByteArray()
     private val sha = sha256(content)
 
@@ -87,15 +97,99 @@ class PcSyncClientTest {
         Unit
     }
 
+    /** A connection that does what the test says, without any network. */
+    private class FakeConnection(
+        url: URL,
+        private val connectError: IOException? = null,
+        private val writeError: IOException? = null,
+        private val code: Int = 200
+    ) : HttpsURLConnection(url) {
+        override fun connect() {
+            connectError?.let { throw it }
+        }
+
+        override fun getOutputStream(): OutputStream = object : OutputStream() {
+            override fun write(b: Int) {
+                writeError?.let { throw it }
+            }
+        }
+
+        override fun getResponseCode(): Int = if (code < 0) throw IOException("No response") else code
+        override fun disconnect() = Unit
+        override fun usingProxy() = false
+        override fun getCipherSuite() = ""
+        override fun getLocalCertificates(): Array<Certificate>? = null
+        override fun getServerCertificates(): Array<Certificate> = emptyArray()
+    }
+
+    private fun fakeClient(context: Context? = null, connection: (URL, Network?) -> HttpsURLConnection) = PcSyncClient(
+        server.link(), PcEndpoint("127.0.0.1", 1), context, 4_000, 60_000
+    ) { url, _, network -> connection(url, network) }
+
+    // The PC may refuse an upload and close before it has taken the body.
     @Test
-    fun upload_refusedBeforeTheBodyIsRead_isUnauthorizedOrIoException() = runBlocking {
-        server.readsBody = false
-        answer(401)
-        val large = source(ByteArray(32 * 1024 * 1024))
-        // Which of the two depends on whether the answer survives the PC closing the connection.
-        val outcome = runCatching { upload(large) }
-        println("early refusal: $outcome")
-        assertTrue(outcome.getOrNull() == UploadResult.UNAUTHORIZED || outcome.exceptionOrNull() is IOException)
+    fun upload_writeFails_answersWithTheResponseCode() = runBlocking {
+        val broken = IOException("Broken pipe")
+        fun uploadWith(code: Int) = runCatching {
+            runBlocking {
+                fakeClient { url, _ -> FakeConnection(url, writeError = broken, code = code) }
+                    .upload("pdf", "doc-7", "t.pdf", sha, source())
+            }
+        }
+        assertEquals(UploadResult.UNAUTHORIZED, uploadWith(401).getOrThrow())
+        assertEquals(UploadResult.REJECTED, uploadWith(413).getOrThrow())
+        // No answer, or one that does not explain it: the write failure is what happened.
+        for (code in listOf(-1, 200, 500)) {
+            assertEquals("HTTP $code", "Broken pipe", uploadWith(code).exceptionOrNull()!!.message)
+        }
+    }
+
+    @Test
+    fun socketException_onTheLanNetwork_fallsBackToTheDefaultOne() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        addWifiNetwork(context)
+        val tried = mutableListOf<Network?>()
+        val client = fakeClient(context) { url, network ->
+            tried.add(network)
+            FakeConnection(url, connectError = if (network != null) SocketException("EPERM") else null)
+        }
+        assertEquals(PcStatus.OK, client.checkStatus())
+        assertEquals(2, tried.size)
+        assertNotNull(tried[0])
+        assertNull(tried[1])
+
+        // A timeout is not retried: the other network would only take as long again.
+        tried.clear()
+        val slow = fakeClient(context) { url, network ->
+            tried.add(network)
+            FakeConnection(url, connectError = SocketTimeoutException())
+        }
+        assertEquals(PcStatus.UNREACHABLE, slow.checkStatus())
+        assertEquals(1, tried.size)
+    }
+
+    @Test
+    fun download_failedReplace_keepsTheOldFile() {
+        val temp = source("new".toByteArray())
+        val target = source("old".toByteArray())
+        // A rename that cannot replace, and cannot move the new file in either.
+        assertFalse(moveIntoPlace(temp, target) { from, to -> from != temp && !to.exists() && from.renameTo(to) })
+        assertEquals("old", target.readText())
+        assertEquals(2, folder.root.list()!!.size)
+
+        assertTrue(moveIntoPlace(temp, target) { from, to -> !to.exists() && from.renameTo(to) })
+        assertEquals("new", target.readText())
+        assertEquals(listOf(target.name), folder.root.list()!!.toList())
+    }
+
+    @Test
+    fun secrets_areNotInToString() {
+        val link = server.link()
+        assertFalse(link.toString().contains("test-token"))
+        assertTrue(link.toString().contains("PC"))
+        val payload = PairingPayload("PC", listOf("192.168.1.5"), 53317, "a".repeat(64), "s3cret-code")
+        assertFalse(payload.toString().contains("s3cret-code"))
+        assertTrue(payload.toString().contains("192.168.1.5"))
     }
 
     @Test
@@ -124,7 +218,7 @@ class PcSyncClientTest {
         assertFalse(client.status())
         answer(500)
         assertEquals(PcStatus.UNREACHABLE, client.checkStatus())
-        assertEquals(PcStatus.UNREACHABLE, PcSyncClient(server.link("0".repeat(64)), "127.0.0.1").checkStatus())
+        assertEquals(PcStatus.UNREACHABLE, PcSyncClient(server.link("0".repeat(64)), PcEndpoint("127.0.0.1", server.port)).checkStatus())
     }
 
     @Test
@@ -179,7 +273,7 @@ class PcSyncClientTest {
     fun pair_returnsLink_orNull() = runBlocking {
         val payload = PairingPayload("QR name", listOf("127.0.0.1", "10.0.0.2"), server.port, server.fingerprint, "c0de")
         answer(200, """{"deviceId":"d1","token":"new-token","pcName":"Office"}""")
-        val link = PcSyncClient.pair(payload, "127.0.0.1", "Pixel")!!
+        val link = PcSyncClient.pair(payload, PcEndpoint("127.0.0.1", server.port), "Pixel")!!
         assertEquals("Office", link.pcName)
         assertEquals("new-token", link.deviceToken)
         assertEquals(server.fingerprint, link.fingerprintHex)
@@ -196,7 +290,7 @@ class PcSyncClientTest {
         assertEquals("Pixel", sent.getString("deviceName"))
 
         answer(403)
-        assertNull(PcSyncClient.pair(payload, "127.0.0.1", "Pixel"))
+        assertNull(PcSyncClient.pair(payload, PcEndpoint("127.0.0.1", server.port), "Pixel"))
     }
 
     @Test

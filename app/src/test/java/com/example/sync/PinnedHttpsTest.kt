@@ -1,7 +1,6 @@
 package com.example.sync
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.test.core.app.ApplicationProvider
@@ -15,11 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowNetwork
-import org.robolectric.shadows.ShadowNetworkCapabilities
-import org.robolectric.shadows.ShadowNetworkInfo
 import java.io.IOException
 import java.net.URL
 import java.security.cert.CertificateException
@@ -46,16 +41,9 @@ class PinnedHttpsTest {
     @Test
     fun lanNetwork_isWifiAndNeverAVpnOrMobileData() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-        val shadow = shadowOf(manager)
 
         fun only(vararg transports: Int): Network? {
-            shadow.clearAllNetworks()
-            val network = ShadowNetwork.newInstance(1)
-            val capabilities = ShadowNetworkCapabilities.newInstance()
-            transports.forEach { shadowOf(capabilities).addTransportType(it) }
-            shadow.addNetwork(network, ShadowNetworkInfo.newInstance(null, 0, 0, true, true))
-            shadow.setNetworkCapabilities(network, capabilities)
+            addNetwork(context, *transports)
             return lanNetwork(context)
         }
 

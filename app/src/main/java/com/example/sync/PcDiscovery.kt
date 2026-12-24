@@ -12,23 +12,48 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import java.net.Inet4Address
 import kotlin.coroutines.resume
 
-/** Finds the paired PC again after its address has changed. */
+data class PcEndpoint(val host: String, val port: Int)
+
+/** Where to look for the PC: [likely] first, then [otherPorts] with a short timeout. */
+data class ProbeOrder(val likely: List<PcEndpoint>, val otherPorts: List<PcEndpoint>)
+
+/** Finds the paired PC again after its address or port has changed. */
 object PcDiscovery {
     private const val SERVICE_TYPE = "_masterpdfsync._tcp"
     private const val FINGERPRINT_PREFIX_LENGTH = 16
     private const val RESOLVE_RETRY_MS = 200L
 
+    // The PC takes the first of these that is free each time it starts.
+    private val PC_PORTS = 53317..53327
+    private const val OTHER_PORT_CONNECT_TIMEOUT_MS = 1_000
+    private const val OTHER_PORT_READ_TIMEOUT_MS = 3_000
+
     // Older Android versions fail a resolve while another one is running.
     private val resolveLock = Mutex()
 
-    fun hostOrder(lastHost: String?, nsdHosts: List<String>, qrHosts: List<String>): List<String> =
-        (listOfNotNull(lastHost) + nsdHosts + qrHosts).distinct()
+    /** [savedPort] is the one that last worked; mDNS says which port it found. */
+    fun probeOrder(
+        lastHost: String?,
+        savedPort: Int,
+        nsd: List<PcEndpoint>,
+        qrHosts: List<String>
+    ): ProbeOrder {
+        val saved = listOfNotNull(lastHost).map { PcEndpoint(it, savedPort) }
+        val likely = (saved + nsd + qrHosts.map { PcEndpoint(it, savedPort) }).distinct()
+        val otherPorts = (listOfNotNull(lastHost) + qrHosts).distinct()
+            .flatMap { host -> PC_PORTS.map { PcEndpoint(host, it) } }
+            .filter { it !in likely }
+        return ProbeOrder(likely, otherPorts)
+    }
 
-    /** The IPv4 addresses advertised with this fingerprint. Empty if NSD is not available. */
-    suspend fun discoverNsd(context: Context, fingerprintPrefix: String, timeoutMs: Long = 4000): List<String> {
+    /** The LAN endpoints advertised with this fingerprint. Empty if NSD is not available. */
+    suspend fun discoverNsd(
+        context: Context,
+        fingerprintPrefix: String,
+        timeoutMs: Long = 4000
+    ): List<PcEndpoint> {
         val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
             ?: return emptyList()
         val services = Channel<NsdServiceInfo>(Channel.UNLIMITED)
@@ -46,16 +71,13 @@ object PcDiscovery {
             override fun onDiscoveryStopped(serviceType: String?) = Unit
             override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
         }
-        val hosts = LinkedHashSet<String>()
+        val endpoints = LinkedHashSet<PcEndpoint>()
         try {
             manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
             withTimeoutOrNull(timeoutMs) {
                 for (service in services) {
                     val resolved = resolve(manager, service) ?: continue
-                    val fingerprint = resolved.attributes["fp"]?.toString(Charsets.UTF_8)
-                    if (fingerprint.equals(fingerprintPrefix, ignoreCase = true)) {
-                        ipv4(resolved)?.let(hosts::add)
-                    }
+                    endpointOf(resolved, fingerprintPrefix)?.let(endpoints::add)
                 }
             }
         } catch (e: IllegalArgumentException) {
@@ -69,25 +91,31 @@ object PcDiscovery {
                 // Discovery never started.
             }
         }
-        return hosts.toList()
+        return endpoints.toList()
     }
 
     /**
-     * The first address where the paired PC answers, saved as the last known one. That includes a PC
+     * The first endpoint where the paired PC answers, saved as the last known one. That includes a PC
      * that no longer accepts the token: [PcSyncClient.checkStatus] tells the two apart.
      */
-    suspend fun findReachableHost(context: Context, link: PcLink): String? {
-        suspend fun answers(host: String) =
-            PcSyncClient(link, host, context.applicationContext).checkStatus() != PcStatus.UNREACHABLE
+    suspend fun findReachableEndpoint(context: Context, link: PcLink): PcEndpoint? {
+        val app = context.applicationContext
+        suspend fun answers(endpoint: PcEndpoint) =
+            PcSyncClient(link, endpoint, app).checkStatus() != PcStatus.UNREACHABLE
 
-        // The last address usually still works, and trying it first saves the wait for discovery.
-        val found = link.lastHost?.takeIf { answers(it) }
-            ?: hostOrder(
-                link.lastHost,
-                discoverNsd(context, link.fingerprintHex.take(FINGERPRINT_PREFIX_LENGTH)),
-                link.qrHosts
-            ).firstOrNull { it != link.lastHost && answers(it) }
-        if (found != null) AppPreferencesRepository(context.applicationContext).setPcLastHost(found)
+        suspend fun answersQuickly(endpoint: PcEndpoint) = PcSyncClient(
+            link, endpoint, app, OTHER_PORT_CONNECT_TIMEOUT_MS, OTHER_PORT_READ_TIMEOUT_MS
+        ).checkStatus() != PcStatus.UNREACHABLE
+
+        // The last one usually still works, and trying it first saves the wait for discovery.
+        val saved = link.lastHost?.let { PcEndpoint(it, link.port) }
+        val found = saved?.takeIf { answers(it) } ?: run {
+            val nsd = discoverNsd(app, link.fingerprintHex.take(FINGERPRINT_PREFIX_LENGTH))
+            val order = probeOrder(link.lastHost, link.port, nsd, link.qrHosts)
+            order.likely.firstOrNull { it != saved && answers(it) }
+                ?: order.otherPorts.firstOrNull { answersQuickly(it) }
+        }
+        if (found != null) AppPreferencesRepository(app).setPcLastEndpoint(found.host, found.port)
         return found
     }
 
@@ -126,13 +154,17 @@ object PcDiscovery {
             manager.resolveService(service, listener)
         }
 
+    /** Null unless the service carries the paired fingerprint and has a LAN address. */
     @Suppress("DEPRECATION") // host: hostAddresses needs API 34.
-    private fun ipv4(service: NsdServiceInfo): String? {
+    internal fun endpointOf(service: NsdServiceInfo, fingerprintPrefix: String): PcEndpoint? {
+        val fingerprint = service.attributes["fp"]?.toString(Charsets.UTF_8)
+        if (!fingerprint.equals(fingerprintPrefix, ignoreCase = true)) return null
         val addresses = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             service.hostAddresses
         } else {
             listOfNotNull(service.host)
         }
-        return addresses.firstOrNull { it is Inet4Address }?.hostAddress
+        val host = addresses.mapNotNull { it.hostAddress }.firstOrNull(::isLanAddress) ?: return null
+        return PcEndpoint(host, service.port)
     }
 }

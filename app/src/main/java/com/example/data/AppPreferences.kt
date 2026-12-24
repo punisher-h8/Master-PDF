@@ -72,7 +72,11 @@ data class PcLink(
     val lastHost: String?,
     val enabled: Boolean,
     val pairedAt: Long
-)
+) {
+    // The token must not end up in a log or a crash report.
+    override fun toString() =
+        "PcLink(pcName=$pcName, port=$port, qrHosts=$qrHosts, lastHost=$lastHost, enabled=$enabled, token=<redacted>)"
+}
 
 class AppPreferencesRepository(private val context: Context) {
 
@@ -216,8 +220,14 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setPcLastHost(host: String) {
-        context.masterPdfDataStore.edit { if (it[Keys.PC_TOKEN] != null) it[Keys.PC_LAST_HOST] = host }
+    /** Where the PC last answered. Its port changes when the usual one is taken. */
+    suspend fun setPcLastEndpoint(host: String, port: Int) {
+        context.masterPdfDataStore.edit {
+            if (it[Keys.PC_TOKEN] != null) {
+                it[Keys.PC_LAST_HOST] = host
+                it[Keys.PC_PORT] = port
+            }
+        }
     }
 
     suspend fun setPcSyncEnabled(enabled: Boolean) {
