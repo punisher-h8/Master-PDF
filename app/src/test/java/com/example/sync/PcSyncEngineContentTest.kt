@@ -16,6 +16,10 @@ import com.example.data.PdfRepository
 import com.example.data.PdfSourceType
 import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -23,6 +27,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -47,6 +52,7 @@ class PcSyncEngineContentTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val prefs = AppPreferencesRepository(context)
     private val pc = FakePc()
+    private var clock = 0L
     private var found: PcEndpoint? = PcEndpoint("192.168.1.5", 53317)
     private var render: (File) -> File? = { it.apply { writeText("%PDF1 with strokes") } }
     private val link = PcLink("PC", "a".repeat(64), "token", 53317, emptyList(), null, enabled = true, pairedAt = 1L)
@@ -68,7 +74,8 @@ class PcSyncEngineContentTest {
             context, repository, dao, syncDao, prefs,
             clientFactory = { _, _ -> pc },
             findEndpoint = { _, _ -> found },
-            content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) }
+            content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
+            backoff = PullBackoff { clock }
         )
         gallery = Robolectric.buildContentProvider(FakeGallery::class.java).create("media").get()
         gallery.folder = folder.newFolder()
@@ -418,6 +425,99 @@ class PcSyncEngineContentTest {
         assertTrue(other.exists())
     }
 
+    @Test
+    fun pcFile_deletedOnThePhoneThenRenamedOnThePc_staysDeleted() = runBlocking {
+        pc.put("f1", "Book.pdf", "%PDF1 book")
+        engine.runOnce()
+        val doc = documents().single()
+        repository.deleteDocument(doc)
+        pc.remove("f1")
+        pc.put("f2", "Novel.pdf", "%PDF1 book")
+        assertEquals(0, engine.runOnce().downloaded)
+        assertEquals(listOf("f1"), pc.downloads)
+        assertEquals(doc.id, syncDao.find("PC_PDF", "f2")!!.linkedDocId)
+        assertTrue(documents().isEmpty())
+    }
+
+    @Test
+    fun failingPull_waitsAnHour_orForANewVersion_andBlocksNothing() = runBlocking {
+        pc.put("bad", "Bad.pdf", "%PDF1 bad")
+        pc.put("big", "Big.pdf", "%PDF1 big")
+        pc.put("good", "Good.pdf", "%PDF1 good")
+        pc.beforeDownload = { if (it == "big") throw OutOfMemoryError() else it == "good" }
+        assertEquals(1, engine.runOnce().downloaded)
+        assertEquals(listOf("bad", "big", "good"), pc.downloads)
+        assertNull(syncDao.find("PC_PDF", "bad"))
+
+        clock += 59 * 60_000L
+        engine.runOnce()
+        assertEquals(3, pc.downloads.size)
+        pc.put("big", "Big.pdf", "%PDF1 smaller")
+        engine.runOnce()
+        assertEquals(listOf("big"), pc.downloads.drop(3))
+        clock += 60_000L
+        pc.beforeDownload = { true }
+        assertEquals(1, engine.runOnce().downloaded)
+        assertEquals(listOf("bad"), pc.downloads.drop(4))
+    }
+
+    @Test
+    fun pcGoneDuringDownload_isNotTheFilesFault() = runBlocking {
+        pc.put("f1", "Book.pdf", "%PDF1 book")
+        pc.beforeDownload = { pc.status = PcStatus.UNREACHABLE; false }
+        assertFalse(engine.runOnce().reachable)
+        pc.status = PcStatus.OK
+        pc.beforeDownload = { true }
+        assertEquals(1, engine.runOnce().downloaded)
+    }
+
+    @Test
+    fun documentLockedDuringItsDownload_isReplacedAfterTheUnlock() = runBlocking {
+        pc.put("f1", "Book.pdf", "%PDF1 book")
+        engine.runOnce()
+        val doc = documents().single()
+        pc.put("f1", "Book.pdf", "%PDF1 edited")
+        pc.beforeDownload = { lock(doc, null); true }
+        assertEquals(0, engine.runOnce().downloaded)
+        assertEquals("%PDF1 book", File(doc.uriString).readText())
+        pc.beforeDownload = { true }
+        repository.removeDocumentLock(doc)
+        assertEquals(1, engine.runOnce().downloaded)
+        assertEquals("%PDF1 edited", File(doc.uriString).readText())
+    }
+
+    @Test
+    fun cancelledPass_recordsNothing() = runBlocking {
+        addDocument("A")
+        addDocument("B")
+        pc.put("f1", "Book.pdf", "%PDF1 book")
+
+        suspend fun cancelAt(reached: CompletableDeferred<Unit>) {
+            val pass = async { engine.runOnce() }
+            reached.await()
+            val before = syncDao.all()
+            pass.cancel()
+            assertThrows(CancellationException::class.java) { runBlocking { pass.await() } }
+            pass.join()
+            assertEquals(before, syncDao.all())
+        }
+
+        val uploading = CompletableDeferred<Unit>()
+        pc.answer = { uploading.complete(Unit); awaitCancellation() }
+        cancelAt(uploading)
+        assertEquals(1, pc.uploads.size)
+
+        val downloading = CompletableDeferred<Unit>()
+        pc.answer = { UploadResult.SAVED }
+        pc.beforeDownload = { downloading.complete(Unit); awaitCancellation() }
+        cancelAt(downloading)
+        assertNull(syncDao.find("PC_PDF", "f1"))
+
+        // It did not count as a failure of the file either.
+        pc.beforeDownload = { true }
+        assertEquals(1, engine.runOnce().downloaded)
+    }
+
     // Pairing
 
     @Test
@@ -518,6 +618,19 @@ class PcSyncEngineContentTest {
         assertEquals(3, syncDao.all().size)
         engine.runOnce()
         assertEquals(1, pc.uploads.count { it.title == "before_1.jpg" })
+    }
+
+    @Test
+    fun savedImage_isRegisteredBeforeTheNextOneIsSaved() = runBlocking {
+        val registered = mutableListOf<Int>()
+        gallery.onInsert = { registered.add(runBlocking { syncDao.pendingCount() }) }
+        assertEquals(3, repository.saveScanImagesToGallery("scan", listOf(page("p1"), page("p2"), page("p3"))))
+        assertEquals(listOf(0, 1, 2), registered)
+
+        // A registry that cannot be written does not change what the user is told.
+        gallery.onInsert = {}
+        database.openHelper.writableDatabase.execSQL("DROP TABLE sync_items")
+        assertEquals(1, repository.saveScanImagesToGallery("scan", listOf(page("p4"))))
     }
 
     @Test

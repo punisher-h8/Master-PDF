@@ -42,7 +42,9 @@ class FakePc : PcSyncApi {
     val downloads = mutableListOf<String>()
     var unpaired = 0
     var status = PcStatus.OK
-    var answer: (Upload) -> UploadResult = { UploadResult.SAVED }
+    var answer: suspend (Upload) -> UploadResult = { UploadResult.SAVED }
+    /** Runs before the bytes of a download arrive. Returns whether they do. */
+    var beforeDownload: suspend (String) -> Boolean = { true }
     private val files = LinkedHashMap<String, Pair<PcFile, ByteArray>>()
 
     fun put(fileId: String, name: String, text: String, size: Long? = null) {
@@ -68,7 +70,7 @@ class FakePc : PcSyncApi {
 
     override suspend fun download(fileId: String, target: File, expectedSha256: String?): Boolean {
         downloads.add(fileId)
-        if (status != PcStatus.OK) return false
+        if (!beforeDownload(fileId) || status != PcStatus.OK) return false
         target.writeBytes(files.getValue(fileId).second)
         return true
     }
@@ -126,6 +128,7 @@ class ShadowPdfReader {
 /** The gallery: images by id, stored in [folder]. */
 class FakeGallery : ContentProvider() {
     lateinit var folder: File
+    var onInsert: () -> Unit = {}
     private val names = LinkedHashMap<Long, String>()
 
     fun add(name: String, text: String): Uri {
@@ -139,8 +142,10 @@ class FakeGallery : ContentProvider() {
 
     override fun onCreate() = true
 
-    override fun insert(uri: Uri, values: ContentValues?) =
-        add(values!!.getAsString(MediaStore.Images.Media.DISPLAY_NAME), "")
+    override fun insert(uri: Uri, values: ContentValues?): Uri {
+        onInsert()
+        return add(values!!.getAsString(MediaStore.Images.Media.DISPLAY_NAME), "")
+    }
 
     override fun query(uri: Uri, columns: Array<String>?, where: String?, args: Array<String>?, order: String?): Cursor {
         val id = uri.lastPathSegment!!.toLongOrNull()

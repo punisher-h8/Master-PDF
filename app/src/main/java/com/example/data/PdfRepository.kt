@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -32,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -61,14 +63,20 @@ class PdfRepository(
     private suspend fun insertDocument(entity: PdfDocumentEntity): Long =
         dao.insertDocument(entity).also { PcSyncScheduler.requestSoon(context) }
 
-    /** Remembers images just saved to the gallery for the PC. Without a paired PC nothing is recorded. */
-    private suspend fun registerSavedImages(keys: List<String>) = withContext(NonCancellable) {
+    /**
+     * Remembers an image just saved to the gallery for the PC. Without a paired PC nothing is recorded.
+     * Blocks the exporting thread, so that an export that is cut short leaves no saved image out.
+     */
+    private fun registerSavedImage(key: String) {
         try {
-            if (keys.isEmpty() || AppPreferencesRepository(context).pcLinkFlow.first() == null) return@withContext
-            keys.forEach { key -> syncDao.edit("IMAGE", key) { it.copy(state = "PENDING") } }
-            PcSyncScheduler.requestSoon(context)
+            runBlocking {
+                if (AppPreferencesRepository(context).pcLinkFlow.first() == null) return@runBlocking
+                syncDao.edit("IMAGE", key) { it.copy(state = "PENDING") }
+                PcSyncScheduler.requestSoon(context)
+            }
         } catch (e: Exception) {
-            // The images are in the gallery, which is what the user asked for.
+            // The image is in the gallery, which is what the user asked for.
+            Log.w("PdfRepository", "Saved image not registered: ${e.javaClass.simpleName}")
         }
     }
 
@@ -432,13 +440,10 @@ class PdfRepository(
         title: String,
         pages: List<ScannedPageItem>
     ): Int = withContext(Dispatchers.IO) {
-        val saved = mutableListOf<String>()
         try {
-            PdfEngine.exportScannedImagesToGallery(context, title, pages, saved::add)
+            PdfEngine.exportScannedImagesToGallery(context, title, pages, ::registerSavedImage)
         } catch (e: Exception) {
             0
-        } finally {
-            registerSavedImages(saved)
         }
     }
 
@@ -563,17 +568,14 @@ class PdfRepository(
         endPageOneBased: Int,
         format: ExportImageFormat
     ): Result<Int> = withContext(Dispatchers.IO) {
-        val saved = mutableListOf<String>()
         try {
             val count = PdfEngine.exportPdfToGalleryImages(
-                context, sourceDoc, startPageOneBased, endPageOneBased, format, saved::add
+                context, sourceDoc, startPageOneBased, endPageOneBased, format, ::registerSavedImage
             )
             if (count > 0) Result.success(count)
             else Result.failure(IllegalStateException("Could not export pages as images."))
         } catch (e: Exception) {
             Result.failure(e)
-        } finally {
-            registerSavedImages(saved)
         }
     }
 

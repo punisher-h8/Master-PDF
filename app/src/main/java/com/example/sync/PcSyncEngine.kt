@@ -2,8 +2,10 @@ package com.example.sync
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import com.example.data.AppPreferencesRepository
+import com.example.data.DocumentLockedException
 import com.example.data.FolioDatabase
 import com.example.data.PcLink
 import com.example.data.PdfDao
@@ -37,7 +39,8 @@ class PcSyncEngine internal constructor(
     private val prefs: AppPreferencesRepository,
     private val clientFactory: (PcLink, PcEndpoint) -> PcSyncApi,
     private val findEndpoint: suspend (Context, PcLink) -> PcEndpoint?,
-    private val content: PcSyncContent
+    private val content: PcSyncContent,
+    private val backoff: PullBackoff = pullBackoff
 ) {
     constructor(
         context: Context,
@@ -230,59 +233,76 @@ class PcSyncEngine internal constructor(
             if (!isCurrent(link)) return Stop.UNLINKED
             // Twice: the download and the copy in the library exist side by side for a moment.
             if (file.size > MAX_BYTES || file.size * 2 > content.cacheDir.usableSpace) continue
-            val arrived = try {
-                take(client, file, listed, progress)
+            val sha = file.sha256.lowercase()
+            if (backoff.isWaiting(file.fileId, sha)) continue
+            val failure: Throwable? = try {
+                take(client, file, sha, listed, progress)
+                null
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: DocumentLockedException) {
+                null // The user locked it just now. It is taken in once unlocked.
+            } catch (e: DownloadFailedException) {
+                connectionProblem(client)?.let { return it }
+                e
             } catch (e: Exception) {
-                true // Something about this file. The next pass tries again.
+                e
+            } catch (e: OutOfMemoryError) {
+                e
             }
-            if (!arrived) connectionProblem(client)?.let { return it }
+            if (failure != null) {
+                Log.w(TAG, "PC file not taken in: ${failure.javaClass.simpleName}")
+                backoff.failed(file.fileId, sha)
+            }
         }
         return null
     }
 
-    /** Brings one PC file up to date in the library. Returns false if it could not be downloaded. */
-    private suspend fun take(client: PcSyncApi, file: PcFile, listed: Set<String>, progress: Progress): Boolean {
-        val sha = file.sha256.lowercase()
+    private class DownloadFailedException : IOException()
+
+    /** Brings one PC file up to date in the library. Throws if that fails. */
+    private suspend fun take(client: PcSyncApi, file: PcFile, sha: String, listed: Set<String>, progress: Progress) {
         val pcRows = syncDao.all().filter { it.kind == "PC_PDF" }
         val row = pcRows.find { it.localKey == file.fileId }
-        if (row?.sentSha256 == sha) return true
+        if (row?.sentSha256 == sha) return
 
         // Null if the user deleted it.
         val doc = row?.linkedDocId?.let { dao.getDocumentById(it) }
         if (row?.linkedDocId == null) {
-            // Renamed on the PC, or its registry was rebuilt: the same document under a new id.
-            val twin = pcRows.firstOrNull { it.sentSha256 == sha && isAlive(it.linkedDocId) }
+            // Renamed on the PC, or its registry was rebuilt: the same document under a new id. If the user
+            // deleted that document, it stays deleted under the new id too.
+            val twins = pcRows.filter { it.sentSha256 == sha && it.linkedDocId != null }
+            val twin = twins.firstOrNull { isAlive(it.linkedDocId) } ?: twins.firstOrNull()
             if (twin != null) {
                 syncDao.edit("PC_PDF", file.fileId) {
                     it.copy(state = "SYNCED", sentSha256 = sha, linkedDocId = twin.linkedDocId)
                 }
-                return true
+                return
             }
         } else {
             // Deleted on the phone: it stays deleted.
-            if (doc == null) return true
+            if (doc == null) return
             // Its protected copy cannot be made again without the password. Once unlocked it is updated.
-            if (doc.isLocked) return true
+            if (doc.isLocked) return
         }
         // Two PC files with the same content share a document until one of them changes.
         val shared = pcRows.any { it.linkedDocId == doc?.id && it.localKey != file.fileId && it.localKey in listed }
 
         val temp = content.tempFile()
         try {
-            if (!client.download(file.fileId, temp, sha)) return false
+            if (!client.download(file.fileId, temp, sha)) throw DownloadFailedException()
             val result = if (doc == null || shared) {
                 repository.importSyncedPdf(temp, titleOf(file), file.fileId, sha)
             } else {
                 repository.replaceDocumentFile(doc.id, temp).onSuccess { markReplaced(doc, file.fileId, sha) }
             }
-            result.onSuccess { progress.downloaded++ }
-            // Remembered so that it is not downloaded in every pass; a new version is tried again.
-            if (result.exceptionOrNull() is UnreadablePdfException) {
-                syncDao.edit("PC_PDF", file.fileId) { it.copy(state = "SYNCED", sentSha256 = sha) }
+            when (val failure = result.exceptionOrNull()) {
+                null -> progress.downloaded++
+                // Stored, as no retry can help: only a new version is tried again.
+                is UnreadablePdfException ->
+                    syncDao.edit("PC_PDF", file.fileId) { it.copy(state = "SYNCED", sentSha256 = sha) }
+                else -> throw failure
             }
-            return true
         } finally {
             temp.delete()
         }
@@ -322,6 +342,9 @@ class PcSyncEngine internal constructor(
 
         // One at a time in the whole process: a pass must never see half of what another one does.
         private val passes = Mutex()
+
+        // Kept between passes, each of which has its own engine. An app restart forgets it.
+        private val pullBackoff = PullBackoff(SystemClock::elapsedRealtime)
 
         fun create(context: Context): PcSyncEngine {
             val app = context.applicationContext
