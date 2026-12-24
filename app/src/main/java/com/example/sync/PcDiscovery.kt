@@ -97,7 +97,7 @@ object PcDiscovery {
     /**
      * The first endpoint where the paired PC answers, saved as the last known one. That includes a PC
      * that no longer accepts the token: [PcSyncClient.checkStatus] tells the two apart. The search as
-     * a whole gives up after [deadlineMs].
+     * a whole gives up after [deadlineMs]. Without Wi-Fi or Ethernet there is no search.
      */
     suspend fun findReachableEndpoint(
         context: Context,
@@ -105,6 +105,7 @@ object PcDiscovery {
         deadlineMs: Long = SEARCH_DEADLINE_MS
     ): PcEndpoint? {
         val app = context.applicationContext
+        if (lanNetwork(app) == null) return null
         suspend fun answers(endpoint: PcEndpoint) =
             PcSyncClient(link, endpoint, app).checkStatus() != PcStatus.UNREACHABLE
 

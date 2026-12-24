@@ -181,11 +181,13 @@ fun PcLinkContent(
                     }
                 }
 
-                Text(
-                    strings.pcLinkWifiOnly,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (state.message != PcLinkMessage.WIFI_NEEDED) {
+                    Text(
+                        strings.pcLinkWifiOnly,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -268,6 +270,7 @@ private fun PcLinkMessage.text(strings: AppStrings) = when (this) {
     PcLinkMessage.INVALID_CODE -> strings.pcLinkInvalidCode
     PcLinkMessage.CODE_EXPIRED -> strings.pcLinkCodeExpired
     PcLinkMessage.FAILED -> strings.pcLinkFailed
+    PcLinkMessage.WIFI_NEEDED -> strings.pcLinkWifiOnly
     PcLinkMessage.SCANNER_UNAVAILABLE -> strings.pcLinkScannerUnavailable
 }
 

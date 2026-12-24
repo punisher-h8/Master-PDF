@@ -1,7 +1,7 @@
 package com.example.ui
 
 import android.content.Context
-import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -20,9 +20,12 @@ import com.example.sync.PcStatus
 import com.example.sync.PcSyncContent
 import com.example.sync.PcSyncEngine
 import com.example.sync.PullBackoff
+import com.example.sync.ShadowOpenNetwork
 import com.example.sync.SyncItemEntity
 import com.example.sync.TestHttpsServer
 import com.example.sync.UploadResult
+import com.example.sync.addNetwork
+import com.example.sync.addWifiNetwork
 import com.example.sync.fakeCloudStorage
 import com.example.sync.reply
 import com.google.mlkit.common.MlKitException
@@ -50,13 +53,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [ShadowOpenNetwork::class])
 class PcLinkViewModelTest {
 
     @get:Rule
@@ -95,6 +97,7 @@ class PcLinkViewModelTest {
             background = CoroutineScope(Dispatchers.Unconfined)
         )
         runBlocking { prefs.setPcLink(null) }
+        addWifiNetwork(context)
     }
 
     @After
@@ -191,7 +194,6 @@ class PcLinkViewModelTest {
     fun aRefusedCode_saysItExpired() {
         TestHttpsServer().use { server ->
             server.handler = { exchange, _ -> exchange.reply(403) }
-            shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
             val vm = viewModel()
             // A scanned code cannot name this computer itself, so it is handed over already read.
             vm.pair(PairingPayload("Desk", listOf("127.0.0.1"), server.port, server.fingerprint, "used"))
@@ -303,6 +305,28 @@ class PcLinkViewModelTest {
         vm.syncNow()
         val away = vm.await { !it.busy && it.message == PcLinkMessage.FAILED && it.pending == 1 }
         assertEquals(false, away.reachable)
+    }
+
+    @Test
+    fun withoutWifi_syncingAndLinkingSayThatItIsNeeded() {
+        addNetwork(context, NetworkCapabilities.TRANSPORT_CELLULAR)
+        found = null
+        linked()
+        val vm = viewModel()
+        vm.syncNow()
+        vm.await { !it.busy && it.message == PcLinkMessage.WIFI_NEEDED && it.reachable == false }
+
+        TestHttpsServer().use { server ->
+            vm.pair(PairingPayload("Desk", listOf("127.0.0.1"), server.port, server.fingerprint, "code"))
+            vm.await { !it.busy && it.message == PcLinkMessage.WIFI_NEEDED }
+            assertTrue(server.requests.isEmpty())
+        }
+
+        // Back on Wi-Fi the message goes away by itself.
+        addWifiNetwork(context)
+        found = PcEndpoint("192.168.1.5", 53317)
+        vm.refreshStatus()
+        vm.await { it.reachable == true && it.message == null }
     }
 
     @Test

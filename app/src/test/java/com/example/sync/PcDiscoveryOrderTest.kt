@@ -1,7 +1,7 @@
 package com.example.sync
 
 import android.content.Context
-import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdServiceInfo
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppPreferencesRepository
@@ -13,13 +13,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.net.InetAddress
 import java.net.ServerSocket
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [ShadowOpenNetwork::class])
 class PcDiscoveryOrderTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -63,7 +62,7 @@ class PcDiscoveryOrderTest {
 
     @Test
     fun movedPort_isFound_andSaved() = runBlocking {
-        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+        addWifiNetwork(context)
         val prefs = AppPreferencesRepository(context)
         val deadPort = ServerSocket(0).use { it.localPort }
         TestHttpsServer(53317..53327).use { server ->
@@ -92,7 +91,7 @@ class PcDiscoveryOrderTest {
 
     @Test
     fun search_endsAtItsDeadline() = runBlocking {
-        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+        addWifiNetwork(context)
         silentServer().use { server ->
             val link = server.link().copy(lastHost = "127.0.0.1")
             val start = System.nanoTime()
@@ -102,11 +101,23 @@ class PcDiscoveryOrderTest {
         }
     }
 
+    @Test
+    fun withoutWifi_thePcIsNotEvenLookedFor() = runBlocking {
+        TestHttpsServer().use { server ->
+            server.handler = { exchange, _ -> exchange.reply(200) }
+            val link = server.link().copy(lastHost = "127.0.0.1")
+            addNetwork(context, NetworkCapabilities.TRANSPORT_CELLULAR)
+            assertNull(PcDiscovery.findReachableEndpoint(context, link))
+            addNetwork(context, NetworkCapabilities.TRANSPORT_VPN, NetworkCapabilities.TRANSPORT_WIFI)
+            assertNull(PcDiscovery.findReachableEndpoint(context, link))
+            assertTrue(server.requests.isEmpty())
+        }
+    }
+
     // One test for the whole stored link: the DataStore is a process-wide singleton.
     @Test
     fun pairingPreferences_andReachableHost() = runBlocking {
-        // Robolectric's Wi-Fi network cannot open connections; without it the default one is used.
-        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+        addWifiNetwork(context)
         val prefs = AppPreferencesRepository(context)
         prefs.setPcLink(null)
         prefs.setPcLastEndpoint("a".repeat(64), "10.0.0.1", 53318)

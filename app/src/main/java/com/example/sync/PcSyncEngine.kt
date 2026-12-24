@@ -199,6 +199,7 @@ class PcSyncEngine internal constructor(
 
     /** The first answer the PC gives, at the addresses of the code or else at those it advertises. */
     private suspend fun pair(payload: PairingPayload, deviceName: String): PairAnswer {
+        if (lanNetwork(app) == null) return PairAnswer.NoAnswer
         suspend fun at(endpoints: List<PcEndpoint>): PairAnswer? {
             for (endpoint in endpoints) {
                 val answer = PcSyncClient.pair(payload, endpoint, deviceName, app)

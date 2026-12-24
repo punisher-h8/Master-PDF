@@ -18,6 +18,7 @@ import com.example.sync.PcStatus
 import com.example.sync.PcSyncEngine
 import com.example.sync.PcSyncScheduler
 import com.example.sync.SyncDao
+import com.example.sync.lanNetwork
 import com.google.android.gms.common.moduleinstall.ModuleInstall
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.common.MlKitException
@@ -43,7 +44,7 @@ import kotlinx.coroutines.launch
 enum class PcLinkActivity { LINKING, SYNCING, UNLINKING }
 
 /** Something to tell the user. The screen puts it into words. */
-enum class PcLinkMessage { INVALID_CODE, CODE_EXPIRED, FAILED, SCANNER_UNAVAILABLE }
+enum class PcLinkMessage { INVALID_CODE, CODE_EXPIRED, FAILED, WIFI_NEEDED, SCANNER_UNAVAILABLE }
 
 /** How far the sending is. */
 data class PcLinkProgress(val sent: Int, val total: Int)
@@ -202,7 +203,8 @@ class PcLinkViewModel internal constructor(
                 val status = engine.checkPc() ?: return@launch
                 work.reached(link, status != PcStatus.UNREACHABLE)
                 if (status == PcStatus.OK) {
-                    work.status.update { if (it.message == PcLinkMessage.FAILED) it.copy(message = null) else it }
+                    val outdated = setOf(PcLinkMessage.FAILED, PcLinkMessage.WIFI_NEEDED)
+                    work.status.update { if (it.message in outdated) it.copy(message = null) else it }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -249,7 +251,7 @@ class PcLinkViewModel internal constructor(
             when (engine.pairWith(payload, pcLinkDeviceName(app))) {
                 PairResult.PAIRED -> sync(manual = false)
                 PairResult.CODE_REFUSED -> work.show(PcLinkMessage.CODE_EXPIRED)
-                PairResult.UNREACHABLE -> work.show(PcLinkMessage.FAILED)
+                PairResult.UNREACHABLE -> work.show(notReached())
             }
         }
     }
@@ -289,8 +291,10 @@ class PcLinkViewModel internal constructor(
         val now = prefs.pcLinkFlow.first()
         if (!outcome.reachable && (now == null || now.deviceToken != link.deviceToken || !usable(now))) return
         work.reached(link, outcome.reachable)
-        if (!outcome.reachable) work.show(PcLinkMessage.FAILED)
+        if (!outcome.reachable) work.show(notReached())
     }
+
+    private fun notReached() = if (lanNetwork(app) == null) PcLinkMessage.WIFI_NEEDED else PcLinkMessage.FAILED
 
     class Factory(context: Context) : ViewModelProvider.Factory {
         private val app = context.applicationContext

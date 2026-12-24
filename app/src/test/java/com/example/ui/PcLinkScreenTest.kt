@@ -121,6 +121,13 @@ class PcLinkScreenTest {
     }
 
     @Test
+    fun withoutWifi_saysSoOnce() {
+        show(linked.copy(reachable = false, message = PcLinkMessage.WIFI_NEEDED))
+        text(s.pcLinkWifiOnly).assertExists() // Fails if it is there twice.
+        text(s.pcLinkFailed).assertDoesNotExist()
+    }
+
+    @Test
     fun switchedOff_isNotCalledRevoked() {
         show(linked.copy(enabled = false))
         text(s.pcLinkRelink).assertDoesNotExist()

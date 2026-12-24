@@ -2,6 +2,7 @@ package com.example.sync
 
 import android.content.Context
 import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -28,7 +29,6 @@ import java.io.IOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.SocketException
-import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.MessageDigest
 import java.security.cert.Certificate
@@ -145,27 +145,35 @@ class PcSyncClientTest {
     }
 
     @Test
-    fun socketException_onTheLanNetwork_fallsBackToTheDefaultOne() = runBlocking {
+    fun requests_goOverWifiOrNotAtAll() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        addWifiNetwork(context)
         val tried = mutableListOf<Network?>()
         val client = fakeClient(context) { url, network ->
             tried.add(network)
-            FakeConnection(url, connectError = if (network != null) SocketException("EPERM") else null)
+            FakeConnection(url)
         }
+        addWifiNetwork(context)
         assertEquals(PcStatus.OK, client.checkStatus())
-        assertEquals(2, tried.size)
-        assertNotNull(tried[0])
-        assertNull(tried[1])
+        assertNotNull(tried.single())
 
-        // A timeout is not retried: the other network would only take as long again.
         tried.clear()
-        val slow = fakeClient(context) { url, network ->
-            tried.add(network)
-            FakeConnection(url, connectError = SocketTimeoutException())
+        addNetwork(context, NetworkCapabilities.TRANSPORT_CELLULAR)
+        assertEquals(PcStatus.UNREACHABLE, client.checkStatus())
+        noNetwork(context)
+        assertEquals(PcStatus.UNREACHABLE, client.checkStatus())
+        assertThrows(IOException::class.java) {
+            runBlocking { client.upload("pdf", "doc-7", "t.pdf", sha, source()) }
         }
-        assertEquals(PcStatus.UNREACHABLE, slow.checkStatus())
-        assertEquals(1, tried.size)
+        assertEquals(emptyList<Network?>(), tried)
+
+        // Nor when the Wi-Fi is there but refuses, as under a VPN that forbids going around it.
+        addWifiNetwork(context)
+        val refused = fakeClient(context) { url, network ->
+            tried.add(network)
+            FakeConnection(url, connectError = SocketException("EPERM"))
+        }
+        assertEquals(PcStatus.UNREACHABLE, refused.checkStatus())
+        assertNotNull(tried.single())
     }
 
     @Test

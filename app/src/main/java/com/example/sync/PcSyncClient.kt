@@ -18,7 +18,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.SocketException
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
@@ -84,8 +83,8 @@ interface PcSyncApi {
 }
 
 /**
- * The PC's HTTPS API (`SyncServer` on the PC side), at one of its endpoints. Pass a [context] so
- * that requests go over Wi-Fi. Nothing about a request is logged.
+ * The PC's HTTPS API (`SyncServer` on the PC side), at one of its endpoints. With a [context],
+ * requests go over Wi-Fi or Ethernet and fail when there is neither. Nothing about a request is logged.
  */
 class PcSyncClient internal constructor(
     private val link: PcLink,
@@ -330,16 +329,10 @@ private suspend fun <T> call(
         }
     }
     try {
-        val network = context?.let(::lanNetwork)
-        var opened = open(network).also(current::set)
-        try {
-            opened.connect()
-        } catch (e: SocketException) {
-            // A VPN can forbid going around it; then the default network is the way.
-            if (network == null) throw e
-            opened = open(null).also(current::set)
-            opened.connect()
-        }
+        // Never the default network instead: that could be mobile data or a VPN.
+        val network = context?.let { lanNetwork(it) ?: throw IOException("No Wi-Fi") }
+        val opened = open(network).also(current::set)
+        opened.connect()
         ensureActive()
         exchange(opened)
     } catch (e: IOException) {

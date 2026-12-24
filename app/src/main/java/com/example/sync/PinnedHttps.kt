@@ -60,8 +60,8 @@ fun pinnedConnection(url: URL, fingerprintHex: String, network: Network? = null)
 }
 
 /**
- * The Wi-Fi or Ethernet network, if there is one. LAN requests go through it because Android sends
- * them over mobile data when the Wi-Fi has no internet.
+ * The Wi-Fi or Ethernet network, if there is one. Requests to the PC go through it or not at all:
+ * Android sends them over mobile data when the Wi-Fi has no internet.
  */
 @Suppress("DEPRECATION") // allNetworks: a one-off lookup, a network callback would be overkill.
 fun lanNetwork(context: Context): Network? {

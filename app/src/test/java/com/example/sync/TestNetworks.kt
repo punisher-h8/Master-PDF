@@ -2,12 +2,29 @@ package com.example.sync
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import java.net.Proxy
+import java.net.URL
+import java.net.URLConnection
 
-/** Leaves the device with one network, of these transports. It cannot open real connections. */
+/** Makes the networks of a test open real connections, which Robolectric's own cannot. */
+@Implements(Network::class)
+class ShadowOpenNetwork : ShadowNetwork() {
+    @Implementation
+    protected fun openConnection(url: URL, proxy: Proxy): URLConnection = url.openConnection(proxy)
+}
+
+/** Leaves the device without any network. */
+fun noNetwork(context: Context) =
+    shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+
+/** Leaves the device with one network, of these transports. */
 fun addNetwork(context: Context, vararg transports: Int) {
     val shadow = shadowOf(context.getSystemService(ConnectivityManager::class.java))
     shadow.clearAllNetworks()

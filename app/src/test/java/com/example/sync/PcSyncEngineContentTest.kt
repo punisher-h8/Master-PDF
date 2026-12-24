@@ -2,7 +2,7 @@ package com.example.sync
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -43,14 +43,13 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], shadows = [ShadowPdfReader::class, ShadowPdfReader.ShadowPage::class])
+@Config(sdk = [36], shadows = [ShadowPdfReader::class, ShadowPdfReader.ShadowPage::class, ShadowOpenNetwork::class])
 class PcSyncEngineContentTest {
 
     @get:Rule
@@ -88,6 +87,7 @@ class PcSyncEngineContentTest {
         )
         gallery = Robolectric.buildContentProvider(FakeGallery::class.java).create("media").get()
         gallery.folder = folder.newFolder()
+        addWifiNetwork(context)
         prefs.setPcLink(link)
     }
 
@@ -661,8 +661,6 @@ class PcSyncEngineContentTest {
 
     @Test
     fun pairing_baselinesExistingItems() = runBlocking {
-        // Robolectric's Wi-Fi network cannot open connections; without it the default one is used.
-        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
         engine.unlink()
         addDocument("Old 1")
         addDocument("Old 2")
@@ -710,11 +708,8 @@ class PcSyncEngineContentTest {
     private fun TestHttpsServer.unpairs() =
         requests.filter { it.method == "DELETE" }.map { it.path to it.header("Authorization") }
 
-    private fun noWifi() = shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
-
     @Test
     fun pairingAgainWithTheSamePc_removesTheOldPairingThere() = runBlocking {
-        noWifi()
         TestHttpsServer().use { server ->
             prefs.setPcLink(link.copy(fingerprintHex = server.fingerprint, revoked = true))
             server.pairingAnswers("new")
@@ -725,8 +720,18 @@ class PcSyncEngineContentTest {
     }
 
     @Test
+    fun pairing_withoutWifi_doesNotConnect() = runBlocking {
+        TestHttpsServer().use { server ->
+            server.pairingAnswers("new")
+            addNetwork(context, NetworkCapabilities.TRANSPORT_CELLULAR)
+            assertEquals(PairResult.UNREACHABLE, engine.pairWith(server.payload(), "Phone"))
+            assertTrue(server.requests.isEmpty())
+            assertEquals(link, prefs.pcLinkFlow.first())
+        }
+    }
+
+    @Test
     fun pairingWithAnotherPc_orWithTheSameToken_removesNothing() = runBlocking {
-        noWifi()
         TestHttpsServer().use { server ->
             server.pairingAnswers("new") // The old link is to a PC with another fingerprint.
             assertEquals(PairResult.PAIRED, realClientEngine().pairWith(server.payload(), "Phone"))
@@ -737,7 +742,6 @@ class PcSyncEngineContentTest {
 
     @Test
     fun oldPairingThatCannotBeRemoved_doesNotUndoOrHoldUpTheNewOne() = runBlocking {
-        noWifi()
         TestHttpsServer().use { server ->
             prefs.setPcLink(link.copy(fingerprintHex = server.fingerprint))
             server.pairingAnswers("new") { Thread.sleep(20_000) }
@@ -751,7 +755,6 @@ class PcSyncEngineContentTest {
 
     @Test
     fun pairingCancelledWhileItIsStored_isStoredWhole() = runBlocking {
-        noWifi()
         addDocument("Waiting")
         engine.runOnce()
         lateinit var pairing: Job
@@ -773,7 +776,6 @@ class PcSyncEngineContentTest {
 
     @Test
     fun everyPairing_startsFromWhatIsThere_andAFailedOneChangesNothing() = runBlocking {
-        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
         pc.put("f1", "Book.pdf", "%PDF1 book")
         val sent = addDocument("Sent")
         engine.runOnce()
