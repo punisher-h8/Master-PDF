@@ -2,9 +2,13 @@ using System.Text.Json;
 
 namespace MasterPdfSync.Core;
 
-/// <summary>One synced file. Origin is "pc" or the deviceId of the phone that sent it.</summary>
+/// <summary>
+/// One synced file. Origin is "pc" or the deviceId of the phone that sent it. A phone file without an
+/// OwnerItemKey is no longer any item's: it stays under the old name of a renamed document. Title is what the
+/// phone called it, null if unknown.
+/// </summary>
 public record RegistryEntry(string FileId, string RelativePath, string Origin, string? OwnerItemKey, string Sha256,
-    long Size, DateTime LastWriteUtc);
+    long Size, DateTime LastWriteUtc, string? Title = null);
 
 /// <summary>Who owns each file in the folder, saved in registry.json. Safe to use from several threads.</summary>
 public class FileRegistry
@@ -24,12 +28,14 @@ public class FileRegistry
         lock (_gate) return _entries.ToArray();
     }
 
-    /// <summary>Adds the entry, replacing any other with the same id or the same path.</summary>
-    public void Put(RegistryEntry entry)
+    /// <summary>
+    /// Adds the entries, replacing any others with the same id or the same path. They are saved together.
+    /// </summary>
+    public void Put(params RegistryEntry[] added)
     {
         lock (_gate)
-            Save([.. _entries.Where(e => e.FileId != entry.FileId
-                && !e.RelativePath.Equals(entry.RelativePath, StringComparison.OrdinalIgnoreCase)), entry]);
+            Save([.. _entries.Where(e => !added.Any(a => a.FileId == e.FileId
+                || a.RelativePath.Equals(e.RelativePath, StringComparison.OrdinalIgnoreCase))), .. added]);
     }
 
     public void ReplaceAll(IEnumerable<RegistryEntry> entries)

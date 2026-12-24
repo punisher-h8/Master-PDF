@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using MasterPdfSync.Core;
 
 namespace MasterPdfSync.Core.Tests;
@@ -244,6 +245,114 @@ public sealed class FileStoreTests : IDisposable
             Assert.Empty(_store.ListPcFiles());
 
         Assert.Single(_store.ListPcFiles());
+    }
+
+    private RegistryEntry EntryAt(string path) =>
+        new FileRegistry(Paths).All().Single(e => e.RelativePath == path);
+
+    [Theory]
+    [InlineData("one")]
+    [InlineData("two")]
+    public async Task Receive_Renamed_WritesNewFileAndKeepsOld(string content)
+    {
+        await Send("one", title: "a");
+
+        Assert.Equal(ReceiveResult.Saved, await Send(content, title: "b"));
+
+        Assert.Equal(["a.pdf", "b.pdf"], FileNames(Paths.FilesDir));
+        Assert.Equal("one", File.ReadAllText(InFiles("a.pdf")));
+        Assert.Equal(content, File.ReadAllText(InFiles("b.pdf")));
+        Assert.Equal(("phone-a", null), (EntryAt("a.pdf").Origin, EntryAt("a.pdf").OwnerItemKey));
+        Assert.Equal("item-1", EntryAt("b.pdf").OwnerItemKey);
+        Assert.Equal(("phone-a", "b.pdf"), _received[^1]);
+        Assert.Empty(_store.ListPcFiles());
+        Assert.Equal(ReceiveResult.Unchanged, await Send(content, title: "b"));
+        Assert.Equal(2, FileNames(Paths.FilesDir).Length);
+    }
+
+    [Theory]
+    [InlineData("a", "A")]
+    [InlineData("a", "a.pdf")]
+    [InlineData("a:b", "a?b")]
+    public async Task Receive_TitleGivingTheSameFileName_IsNotARename(string first, string second)
+    {
+        await Send("one", title: first);
+
+        Assert.Equal(ReceiveResult.Saved, await Send("two", title: second));
+
+        Assert.Equal("two", File.ReadAllText(InFiles(Assert.Single(FileNames(Paths.FilesDir)))));
+    }
+
+    [Fact]
+    public async Task Receive_RenamedToTakenName_UsesCounter()
+    {
+        WritePcFile("b.pdf", "mine");
+        await Send("one", title: "a");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("one", title: "b"));
+
+        Assert.Equal("mine", File.ReadAllText(InFiles("b.pdf")));
+        Assert.Equal("one", File.ReadAllText(InFiles("b (2).pdf")));
+    }
+
+    [Fact]
+    public async Task Receive_RenamedWhileOldFileIsLocked_StillSaves()
+    {
+        await Send("one", title: "a");
+
+        using (new FileStream(InFiles("a.pdf"), FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Equal(ReceiveResult.Saved, await Send("two", title: "b"));
+
+        Assert.Equal("one", File.ReadAllText(InFiles("a.pdf")));
+    }
+
+    [Fact]
+    public async Task Receive_RenamedBackWithSameContent_ReOwnsTheOldFile()
+    {
+        WritePcFile("a.pdf", "mine"); // So the item's first file is "a (2).pdf".
+        await Send("one", title: "a");
+        await Send("one", title: "b");
+
+        Assert.Equal(ReceiveResult.Unchanged, await Send("one", title: "a"));
+
+        Assert.Equal(["a (2).pdf", "a.pdf", "b.pdf"], FileNames(Paths.FilesDir));
+        Assert.Equal("item-1", EntryAt("a (2).pdf").OwnerItemKey);
+        Assert.Null(EntryAt("b.pdf").OwnerItemKey);
+        Assert.Equal(ReceiveResult.Saved, await Send("two", title: "a"));
+        Assert.Equal("two", File.ReadAllText(InFiles("a (2).pdf")));
+        Assert.Equal("one", File.ReadAllText(InFiles("b.pdf")));
+    }
+
+    [Fact]
+    public async Task Receive_RenamedBackWithNewContent_UsesCounter()
+    {
+        await Send("one", title: "a");
+        await Send("one", title: "b");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("two", title: "a"));
+
+        Assert.Equal("one", File.ReadAllText(InFiles("a.pdf")));
+        Assert.Equal("two", File.ReadAllText(InFiles("a (2).pdf")));
+        Assert.Equal("item-1", EntryAt("a (2).pdf").OwnerItemKey);
+    }
+
+    [Fact]
+    public async Task Receive_RegistryWithoutTitles_AdoptsTheIncomingTitle()
+    {
+        await Send("one", title: "a");
+        var path = Path.Combine(Paths.StateDir, "registry.json");
+        var json = JsonNode.Parse(File.ReadAllText(path))!.AsArray();
+        foreach (var entry in json) Assert.True(entry!.AsObject().Remove("Title"));
+        File.WriteAllText(path, json.ToJsonString());
+        var store = NewStore();
+        var data = Bytes("two");
+
+        var result = await store.ReceiveAsync("phone-a", ItemKind.Pdf, "item-1", "b", Sha(data),
+            new MemoryStream(data), data.Length, CancellationToken.None);
+
+        Assert.Equal(ReceiveResult.Saved, result);
+        Assert.Equal(["a.pdf"], FileNames(Paths.FilesDir));
+        Assert.Equal("b", EntryAt("a.pdf").Title);
     }
 
     [Fact]
