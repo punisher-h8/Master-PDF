@@ -356,6 +356,31 @@ public sealed class FileStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Receive_AnotherItemWithTheSameTitleAndContent_DoesNotTakeTheDetachedFile()
+    {
+        await Send("one", title: "a");
+        await Send("one", title: "b");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("one", key: "item-2", title: "a"));
+
+        Assert.Equal(["a (2).pdf", "a.pdf", "b.pdf"], FileNames(Paths.FilesDir));
+        Assert.Null(EntryAt("a.pdf").OwnerItemKey);
+        Assert.Equal("item-2", EntryAt("a (2).pdf").OwnerItemKey);
+    }
+
+    [Fact]
+    public async Task Receive_RenamedOntoItsDeletedFile_KeepsOneEntry()
+    {
+        WritePcFile("a.pdf", "mine");
+        await Send("one", title: "a"); // Stored as "a (2).pdf".
+        File.Delete(InFiles("a (2).pdf"));
+
+        Assert.Equal(ReceiveResult.Saved, await Send("one", title: "a (2)"));
+
+        Assert.Equal("item-1", Assert.Single(new FileRegistry(Paths).All()).OwnerItemKey);
+    }
+
+    [Fact]
     public async Task Receive_TooLarge()
     {
         var body = new BrokenStream(); // Throws if read.

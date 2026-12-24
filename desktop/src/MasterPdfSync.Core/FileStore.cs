@@ -135,12 +135,14 @@ public class FileStore
         var renamed = owned?.Title is { } oldTitle && !SameName(kind, oldTitle, title);
         var entry = renamed ? null : owned;
         // Saved together with the new owner, so the old file is never unregistered and the item never unowned.
-        RegistryEntry[] detached = renamed ? [owned! with { OwnerItemKey = null }] : [];
+        RegistryEntry[] detached = renamed
+            ? [owned! with { OwnerItemKey = null, FormerItemKey = itemKey }] : [];
 
-        if (entry is null && FindDetached(deviceId, kind, title, sha) is { } former)
+        if (entry is null && FindDetached(deviceId, kind, itemKey, title, sha) is { } former)
         {
             // Its stamp is kept: whatever protected the file before still does.
-            _registry.Put([.. detached, former with { OwnerItemKey = itemKey, Title = title }]);
+            _registry.Put([.. detached,
+                former with { OwnerItemKey = itemKey, Title = title, FormerItemKey = null }]);
             return (ReceiveResult.Unchanged, former.RelativePath);
         }
 
@@ -177,14 +179,17 @@ public class FileStore
         // We cannot prove we wrote an adopted file, so it is stamped to count as modified until a new version
         // replaces it: the first one then keeps it as the PC copy.
         var unproven = adopted || (result == ReceiveResult.Unchanged && entry?.LastWriteUtc == DateTime.MinValue);
-        _registry.Put([.. detached, new RegistryEntry(entry?.FileId ?? NewId(), relativePath, deviceId, itemKey, sha,
-            written.Length, unproven ? DateTime.MinValue : written.LastWriteTimeUtc, title)]);
+        // An old file that was deleted leaves its path free for the new one, which then replaces its entry.
+        var saved = new RegistryEntry(entry?.FileId ?? NewId(), relativePath, deviceId, itemKey, sha,
+            written.Length, unproven ? DateTime.MinValue : written.LastWriteTimeUtc, title);
+        _registry.Put([.. detached.Where(d => !d.RelativePath.Equals(relativePath, StringComparison.OrdinalIgnoreCase)),
+            saved]);
         return (result, relativePath);
     }
 
-    // A file this phone left under an old name, now wanted again with the content it still has.
-    private RegistryEntry? FindDetached(string deviceId, ItemKind kind, string title, string sha) =>
-        _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.OwnerItemKey is null && e.Title is { } old
+    // A file this item left under an old name, now wanted again with the content it still has.
+    private RegistryEntry? FindDetached(string deviceId, ItemKind kind, string itemKey, string title, string sha) =>
+        _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.FormerItemKey == itemKey && e.Title is { } old
             && KindOf(e) == kind && SameName(kind, old, title) && TryHash(FullPath(e.RelativePath)) == sha);
 
     // File names ignore case on Windows.

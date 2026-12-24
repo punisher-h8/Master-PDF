@@ -5,10 +5,10 @@ namespace MasterPdfSync.Core;
 /// <summary>
 /// One synced file. Origin is "pc" or the deviceId of the phone that sent it. A phone file without an
 /// OwnerItemKey is no longer any item's: it stays under the old name of a renamed document. Title is what the
-/// phone called it, null if unknown.
+/// phone called it, null if unknown. FormerItemKey is the item that left a file behind by renaming.
 /// </summary>
 public record RegistryEntry(string FileId, string RelativePath, string Origin, string? OwnerItemKey, string Sha256,
-    long Size, DateTime LastWriteUtc, string? Title = null);
+    long Size, DateTime LastWriteUtc, string? Title = null, string? FormerItemKey = null);
 
 /// <summary>Who owns each file in the folder, saved in registry.json. Safe to use from several threads.</summary>
 public class FileRegistry
