@@ -55,7 +55,7 @@ public class FileStore
         }
         finally
         {
-            File.Delete(temp); // Does nothing once the file has been moved into place.
+            TryDelete(temp); // Does nothing once the file has been moved into place.
         }
     }
 
@@ -131,22 +131,27 @@ public class FileStore
     {
         var entry = _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.OwnerItemKey == itemKey
             && KindOf(e) == kind);
-        var relativePath = entry?.RelativePath ?? FreePath(kind, title);
+        var relativePath = entry?.RelativePath ?? WantedPath(kind, title);
+        // An identical file nobody owns is this item's, left behind when the registry was not saved.
+        var adopted = entry is null && IsUnregisteredCopy(relativePath, sha);
+        if (entry is null && !adopted) relativePath = FreePath(relativePath);
         var target = FullPath(relativePath);
 
-        var result = ReceiveResult.Saved;
+        var result = adopted ? ReceiveResult.Unchanged : ReceiveResult.Saved;
         try
         {
             var onDisk = new FileInfo(target);
+            var overwrite = false; // Only our own file, untouched since we wrote it, may be replaced.
             if (entry is not null && onDisk.Exists)
             {
                 if (HashFile(target) == sha) result = ReceiveResult.Unchanged;
-                else if (!Matches(onDisk, entry)) File.Move(target, FreePcCopyPath(target));
+                else if (Matches(onDisk, entry)) overwrite = true;
+                else File.Move(target, FreePcCopyPath(target));
             }
             if (result == ReceiveResult.Saved)
             {
                 File.SetAttributes(temp, FileAttributes.Normal); // The hidden flag would move with the file.
-                File.Move(temp, target, overwrite: true);
+                File.Move(temp, target, overwrite);
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -161,13 +166,21 @@ public class FileStore
         return (result, relativePath);
     }
 
-    private string FreePath(ItemKind kind, string title)
+    // Where a new item would go if the name were free.
+    private static string WantedPath(ItemKind kind, string title) => kind == ItemKind.Pdf
+        ? PdfName(title)
+        : Path.Combine("Images", ImageName(title));
+
+    private string FreePath(string wantedPath)
     {
-        var (folder, name) = kind == ItemKind.Pdf
-            ? ("", PdfName(title))
-            : ("Images", ImageName(title));
-        return Path.Combine(folder, FreeName(Path.Combine(_paths.FilesDir, folder), name));
+        var folder = Path.GetDirectoryName(wantedPath)!;
+        return Path.Combine(folder, FreeName(Path.Combine(_paths.FilesDir, folder), Path.GetFileName(wantedPath)));
     }
+
+    private bool IsUnregisteredCopy(string relativePath, string sha) =>
+        File.Exists(FullPath(relativePath))
+        && !_registry.All().Any(e => e.RelativePath.Equals(relativePath, StringComparison.OrdinalIgnoreCase))
+        && TryHash(FullPath(relativePath)) == sha;
 
     private static string PdfName(string title) => FileNameSanitizer.Sanitize(
         title.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? title[..^4] : title, ".pdf");
@@ -201,15 +214,18 @@ public class FileStore
     {
         if (!Directory.Exists(directory)) return;
         foreach (var file in Directory.GetFiles(directory, "*" + StagingExtension, new EnumerationOptions { AttributesToSkip = 0 }))
+            TryDelete(file);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
         {
-            try
-            {
-                File.Delete(file);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                // Held by another program; the next start tries again.
-            }
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Held by another program; the next start removes it.
         }
     }
 
@@ -224,9 +240,9 @@ public class FileStore
 
     private static string NewId() => Guid.NewGuid().ToString("N");
 
-    private static string HashFile(string path)
+    private static string HashFile(string path, FileShare share = FileShare.ReadWrite | FileShare.Delete)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, share);
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
@@ -234,7 +250,8 @@ public class FileStore
     {
         try
         {
-            return HashFile(path);
+            // Not sharing write access makes a file that is still being written fail here.
+            return HashFile(path, FileShare.Read);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

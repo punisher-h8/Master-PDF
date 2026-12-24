@@ -181,6 +181,58 @@ public sealed class FileStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Receive_PcEditedAndLocked_ReturnsBusyAndKeepsEdit()
+    {
+        await Send("one");
+        File.WriteAllText(InFiles(Name), "edited on the pc");
+
+        using (new FileStream(InFiles(Name), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Equal(ReceiveResult.Busy, await Send("two"));
+
+        Assert.Equal([Name], FileNames(Paths.FilesDir));
+        Assert.Equal("edited on the pc", File.ReadAllText(InFiles(Name)));
+    }
+
+    [Theory]
+    [InlineData(ItemKind.Pdf, Title, Name)]
+    [InlineData(ItemKind.Image, "photo.jpg", "Images/photo.jpg")]
+    public async Task Receive_UnregisteredIdenticalFile_IsAdopted(ItemKind kind, string title, string path)
+    {
+        Directory.CreateDirectory(Paths.ImagesDir);
+        WritePcFile(path, "one"); // As left by a crash before the registry was saved.
+
+        Assert.Equal(ReceiveResult.Unchanged, await Send("one", title: title, kind: kind));
+
+        Assert.Single(FileNames(Paths.FilesDir));
+        Assert.Empty(_received);
+        var entry = Assert.Single(new FileRegistry(Paths).All());
+        Assert.Equal(("phone-a", "item-1"), (entry.Origin, entry.OwnerItemKey));
+        Assert.Equal(ReceiveResult.Saved, await Send("two", title: title, kind: kind));
+        Assert.Single(FileNames(Paths.FilesDir));
+    }
+
+    [Fact]
+    public async Task Receive_IdenticalFileOfAnotherItem_IsNotAdopted()
+    {
+        await Send("one");
+
+        Assert.Equal(ReceiveResult.Saved, await Send("one", key: "item-2"));
+
+        Assert.Equal(2, FileNames(Paths.FilesDir).Length);
+    }
+
+    [Fact]
+    public void ListPcFiles_SkipsFileOpenForWriting()
+    {
+        WritePcFile("writing.pdf", "half");
+
+        using (new FileStream(InFiles("writing.pdf"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            Assert.Empty(_store.ListPcFiles());
+
+        Assert.Single(_store.ListPcFiles());
+    }
+
+    [Fact]
     public async Task Receive_TooLarge()
     {
         var body = new BrokenStream(); // Throws if read.
