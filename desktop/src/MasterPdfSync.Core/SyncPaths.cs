@@ -7,5 +7,5 @@ public record SyncPaths(string StateDir, string FilesDir)
 
     public static SyncPaths Default() => new(
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MasterPdfSync"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents", "Master PDF"));
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Master PDF"));
 }

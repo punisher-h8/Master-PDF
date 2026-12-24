@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace MasterPdfSync.Core;
 
 /// <summary>The PC's self-signed TLS certificate. The phone pins its fingerprint.</summary>
-public class CertificateStore(SyncPaths paths)
+public class CertificateStore(SyncPaths paths) : IDisposable
 {
     private readonly string _path = Path.Combine(paths.StateDir, "cert.bin");
     private readonly Lock _gate = new();
@@ -27,6 +27,15 @@ public class CertificateStore(SyncPaths paths)
             }
             // Default key storage on purpose: Windows TLS cannot serve with an ephemeral key.
             return _certificate = X509CertificateLoader.LoadPkcs12(pfx, null);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _certificate?.Dispose();
+            _certificate = null;
         }
     }
 

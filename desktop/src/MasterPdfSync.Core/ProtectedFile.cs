@@ -18,7 +18,11 @@ internal static class ProtectedFile
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         // Write beside the target and swap, so a crash never leaves a half-written file.
         var temp = path + ".tmp";
-        File.WriteAllBytes(temp, ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser));
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser));
+            stream.Flush(flushToDisk: true);
+        }
         File.Move(temp, path, overwrite: true);
     }
 }

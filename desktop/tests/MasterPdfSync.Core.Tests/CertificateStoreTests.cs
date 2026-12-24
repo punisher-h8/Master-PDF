@@ -36,4 +36,14 @@ public sealed class CertificateStoreTests : IDisposable
         var bytes = File.ReadAllBytes(Path.Combine(_temp.Paths.StateDir, "cert.bin"));
         Assert.ThrowsAny<CryptographicException>(() => X509CertificateLoader.LoadPkcs12(bytes, null));
     }
+
+    [Fact]
+    public void Dispose_AfterLoad_LeavesTheSavedCertificateLoadable()
+    {
+        var first = new CertificateStore(_temp.Paths);
+        var fingerprint = first.FingerprintHex;
+        first.Dispose();
+        using var second = new CertificateStore(_temp.Paths);
+        Assert.Equal(fingerprint, second.FingerprintHex);
+    }
 }
