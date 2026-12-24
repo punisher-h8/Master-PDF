@@ -6,10 +6,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 
 private val Context.masterPdfDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "master_pdf_preferences"
@@ -55,6 +59,21 @@ data class AppearanceSettings(
     val geminiApiKey: String = ""
 )
 
+/**
+ * The pairing with a PC. Its token is a secret: it stays in this DataStore, which is excluded from
+ * backups, and is never part of [AppearanceSettings] or the cloud profile.
+ */
+data class PcLink(
+    val pcName: String,
+    val fingerprintHex: String,
+    val deviceToken: String,
+    val port: Int,
+    val qrHosts: List<String>,
+    val lastHost: String?,
+    val enabled: Boolean,
+    val pairedAt: Long
+)
+
 class AppPreferencesRepository(private val context: Context) {
 
     private object Keys {
@@ -69,6 +88,14 @@ class AppPreferencesRepository(private val context: Context) {
         val AI_PROVIDER = stringPreferencesKey("ai_provider")
         val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val PC_NAME = stringPreferencesKey("pc_link_name")
+        val PC_FINGERPRINT = stringPreferencesKey("pc_link_fingerprint")
+        val PC_TOKEN = stringPreferencesKey("pc_link_token")
+        val PC_PORT = intPreferencesKey("pc_link_port")
+        val PC_QR_HOSTS = stringPreferencesKey("pc_link_qr_hosts")
+        val PC_LAST_HOST = stringPreferencesKey("pc_link_last_host")
+        val PC_ENABLED = booleanPreferencesKey("pc_link_enabled")
+        val PC_PAIRED_AT = longPreferencesKey("pc_link_paired_at")
     }
 
     val settingsFlow: Flow<AppearanceSettings> = context.masterPdfDataStore.data.map { prefs ->
@@ -146,5 +173,54 @@ class AppPreferencesRepository(private val context: Context) {
             it[Keys.THEME_MODE] = themeMode.name
             it[Keys.STYLE_PALETTE] = palette.name
         }
+    }
+
+    /** Null while no PC is paired. */
+    val pcLinkFlow: Flow<PcLink?> = context.masterPdfDataStore.data.map { prefs ->
+        val token = prefs[Keys.PC_TOKEN] ?: return@map null
+        val hosts = JSONArray(prefs[Keys.PC_QR_HOSTS] ?: "[]")
+        PcLink(
+            pcName = prefs[Keys.PC_NAME] ?: "",
+            fingerprintHex = prefs[Keys.PC_FINGERPRINT] ?: return@map null,
+            deviceToken = token,
+            port = prefs[Keys.PC_PORT] ?: return@map null,
+            qrHosts = List(hosts.length()) { hosts.getString(it) },
+            lastHost = prefs[Keys.PC_LAST_HOST],
+            enabled = prefs[Keys.PC_ENABLED] ?: false,
+            pairedAt = prefs[Keys.PC_PAIRED_AT] ?: 0L
+        )
+    }.distinctUntilChanged()
+
+    /** Saves the pairing, or forgets it when [link] is null. */
+    suspend fun setPcLink(link: PcLink?) {
+        context.masterPdfDataStore.edit { prefs ->
+            if (link == null) {
+                prefs.remove(Keys.PC_NAME)
+                prefs.remove(Keys.PC_FINGERPRINT)
+                prefs.remove(Keys.PC_TOKEN)
+                prefs.remove(Keys.PC_PORT)
+                prefs.remove(Keys.PC_QR_HOSTS)
+                prefs.remove(Keys.PC_LAST_HOST)
+                prefs.remove(Keys.PC_ENABLED)
+                prefs.remove(Keys.PC_PAIRED_AT)
+            } else {
+                prefs[Keys.PC_NAME] = link.pcName
+                prefs[Keys.PC_FINGERPRINT] = link.fingerprintHex
+                prefs[Keys.PC_TOKEN] = link.deviceToken
+                prefs[Keys.PC_PORT] = link.port
+                prefs[Keys.PC_QR_HOSTS] = JSONArray(link.qrHosts).toString()
+                if (link.lastHost == null) prefs.remove(Keys.PC_LAST_HOST) else prefs[Keys.PC_LAST_HOST] = link.lastHost
+                prefs[Keys.PC_ENABLED] = link.enabled
+                prefs[Keys.PC_PAIRED_AT] = link.pairedAt
+            }
+        }
+    }
+
+    suspend fun setPcLastHost(host: String) {
+        context.masterPdfDataStore.edit { if (it[Keys.PC_TOKEN] != null) it[Keys.PC_LAST_HOST] = host }
+    }
+
+    suspend fun setPcSyncEnabled(enabled: Boolean) {
+        context.masterPdfDataStore.edit { if (it[Keys.PC_TOKEN] != null) it[Keys.PC_ENABLED] = enabled }
     }
 }

@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Needed to download the Arabic OCR trained-data file on first use (see PdfArabicOcrEngine). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Needed to send PC sync traffic over Wi-Fi even when mobile data is the default (see sync/PinnedHttps). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Needed to show document reminder notifications on Android 13+ (see DocumentReminderWorker). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature
