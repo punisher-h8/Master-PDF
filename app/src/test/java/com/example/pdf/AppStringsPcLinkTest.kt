@@ -38,7 +38,9 @@ class AppStringsPcLinkTest {
         s.pcLinkLinking,
         s.pcLinkSyncing,
         s.pcLinkScannerUnavailable,
-        s.pcLinkNotLinked
+        s.pcLinkNotLinked,
+        s.pcLinkCodeExpired,
+        s.pcLinkProgress(2, 5)
     )
 
     @Test
@@ -59,6 +61,8 @@ class AppStringsPcLinkTest {
             assertTrue(s.pcLinkLastSync("today").contains("today"))
             assertTrue(s.pcLinkPending(7).contains("7"))
             assertTrue(s.pcLinkSkipped(3).contains("3"))
+            assertTrue(s.pcLinkProgress(2, 5).contains("2"))
+            assertTrue(s.pcLinkProgress(2, 5).contains("5"))
             assertTrue(s.pcLinkUnlinkConfirm("Desk").contains("Desk"))
         }
     }

@@ -270,10 +270,11 @@ class PcSyncClientTest {
     }
 
     @Test
-    fun pair_returnsLink_orNull() = runBlocking {
+    fun pair_returnsLink_orWhyNot() = runBlocking {
         val payload = PairingPayload("QR name", listOf("127.0.0.1", "10.0.0.2"), server.port, server.fingerprint, "c0de")
         answer(200, """{"deviceId":"d1","token":"new-token","pcName":"Office"}""")
-        val link = PcSyncClient.pair(payload, PcEndpoint("127.0.0.1", server.port), "Pixel")!!
+        val answered = PcSyncClient.pair(payload, PcEndpoint("127.0.0.1", server.port), "Pixel")
+        val link = (answered as PairAnswer.Paired).link
         assertEquals("Office", link.pcName)
         assertEquals("new-token", link.deviceToken)
         assertEquals(server.fingerprint, link.fingerprintHex)
@@ -290,7 +291,9 @@ class PcSyncClientTest {
         assertEquals("Pixel", sent.getString("deviceName"))
 
         answer(403)
-        assertNull(PcSyncClient.pair(payload, PcEndpoint("127.0.0.1", server.port), "Pixel"))
+        assertEquals(PairAnswer.Refused, PcSyncClient.pair(payload, PcEndpoint("127.0.0.1", server.port), "Pixel"))
+        answer(500)
+        assertEquals(PairAnswer.NoAnswer, PcSyncClient.pair(payload, PcEndpoint("127.0.0.1", server.port), "Pixel"))
     }
 
     @Test

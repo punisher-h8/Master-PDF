@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.test.assertRangeInfoEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -123,8 +125,17 @@ class PcLinkScreenTest {
         show(linked.copy(enabled = false))
         text(s.pcLinkRelink).assertDoesNotExist()
         compose.onNodeWithTag("pc_link_enabled").assertIsOff()
-        text(s.pcLinkSyncNow).assertIsNotEnabled()
-        text(s.pcLinkSendPrevious).assertIsEnabled()
+        click(s.pcLinkSyncNow)
+        click(s.pcLinkSendPrevious)
+        assertEquals(listOf("sync", "previous"), calls)
+    }
+
+    @Test
+    fun sending_showsADeterminateBarWithTheCount() {
+        show(linked.copy(activity = PcLinkActivity.SYNCING, progress = PcLinkProgress(2, 5)))
+        text(s.pcLinkProgress(2, 5)).assertExists()
+        text(s.pcLinkSyncing).assertDoesNotExist()
+        compose.onNodeWithTag("pc_link_progress").assertRangeInfoEquals(ProgressBarRangeInfo(0.4f, 0f..1f))
     }
 
     @Test

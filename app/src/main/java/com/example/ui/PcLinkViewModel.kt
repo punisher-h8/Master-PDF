@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Activity
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -11,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PcLink
+import com.example.sync.PairResult
 import com.example.sync.PairingPayload
 import com.example.sync.PcStatus
 import com.example.sync.PcSyncEngine
@@ -41,7 +43,10 @@ import kotlinx.coroutines.launch
 enum class PcLinkActivity { LINKING, SYNCING, UNLINKING }
 
 /** Something to tell the user. The screen puts it into words. */
-enum class PcLinkMessage { INVALID_CODE, FAILED, SCANNER_UNAVAILABLE }
+enum class PcLinkMessage { INVALID_CODE, CODE_EXPIRED, FAILED, SCANNER_UNAVAILABLE }
+
+/** How far the sending is. */
+data class PcLinkProgress(val sent: Int, val total: Int)
 
 data class PcLinkUiState(
     /** Nothing has been read yet. */
@@ -58,7 +63,8 @@ data class PcLinkUiState(
     /** The PC removed this phone. */
     val revoked: Boolean = false,
     val activity: PcLinkActivity? = null,
-    val message: PcLinkMessage? = null
+    val message: PcLinkMessage? = null,
+    val progress: PcLinkProgress? = null
 ) {
     val busy: Boolean get() = activity != null
 }
@@ -70,12 +76,21 @@ class PcLinkWork(val scope: CoroutineScope) {
         /** The pairing, by its time, that [reachable] is about. */
         val checkedPairing: Long? = null,
         val reachable: Boolean? = null,
-        val message: PcLinkMessage? = null
+        val message: PcLinkMessage? = null,
+        val progress: PcLinkProgress? = null,
+        /** False once the user has left the screen: a message then would be stale on the next visit. */
+        val watched: Boolean = true
     )
 
     val status = MutableStateFlow(Status())
 
-    fun show(message: PcLinkMessage?) = status.update { it.copy(message = message) }
+    fun show(message: PcLinkMessage?) = status.update { if (it.watched) it.copy(message = message) else it }
+
+    fun entered() = status.update { it.copy(watched = true) }
+
+    fun left() = status.update { it.copy(watched = false, message = null) }
+
+    fun sending(sent: Int, total: Int) = status.update { it.copy(progress = PcLinkProgress(sent, total)) }
 
     fun reached(link: PcLink, reachable: Boolean?) =
         status.update { it.copy(checkedPairing = link.pairedAt, reachable = reachable) }
@@ -96,7 +111,7 @@ class PcLinkWork(val scope: CoroutineScope) {
                 Log.w("PcLinkWork", "Failed: ${e.javaClass.simpleName}")
                 show(PcLinkMessage.FAILED)
             } finally {
-                status.update { it.copy(activity = null) }
+                status.update { it.copy(activity = null, progress = null) }
             }
         }
     }
@@ -113,8 +128,11 @@ class PcLinkViewModel internal constructor(
     private val engine: PcSyncEngine,
     private val prefs: AppPreferencesRepository,
     syncDao: SyncDao,
-    private val work: PcLinkWork
+    private val work: PcLinkWork,
+    private val elapsed: () -> Long = SystemClock::elapsedRealtime
 ) : ViewModel() {
+
+    private var checkedAt: Long? = null
 
     val state: StateFlow<PcLinkUiState> = combine(
         prefs.pcLinkFlow,
@@ -133,11 +151,13 @@ class PcLinkViewModel internal constructor(
             enabled = link?.enabled == true,
             revoked = link?.revoked == true,
             activity = status.activity,
-            message = status.message
+            message = status.message,
+            progress = status.progress
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, PcLinkUiState(loading = true))
 
     init {
+        work.entered()
         // A background pass that gets through while the screen is open.
         viewModelScope.launch {
             prefs.pcLastSyncFlow.drop(1).collect { at ->
@@ -147,13 +167,18 @@ class PcLinkViewModel internal constructor(
         }
     }
 
-    /** Looks for the PC, when the screen opens. */
+    /** Looks for the PC, when the screen opens or comes back, but not over and over. */
     fun refreshStatus() {
+        val now = elapsed()
         viewModelScope.launch {
             val link = prefs.pcLinkFlow.first()
             // Work in progress finds out by itself.
             if (link == null || link.revoked || work.status.value.activity != null) return@launch
-            work.reached(link, null)
+            val last = checkedAt
+            if (last != null && now - last < RECHECK_AFTER_MS) return@launch
+            checkedAt = now
+            // What an earlier visit found is not shown as if it were current.
+            if (last == null) work.reached(link, null)
             try {
                 val status = engine.checkPc() ?: return@launch
                 work.reached(link, status != PcStatus.UNREACHABLE)
@@ -195,17 +220,21 @@ class PcLinkViewModel internal constructor(
 
     internal fun onScanned(text: String?) {
         val payload = text?.let(PairingPayload::parse) ?: return work.show(PcLinkMessage.INVALID_CODE)
+        pair(payload)
+    }
+
+    internal fun pair(payload: PairingPayload) {
         work.run(PcLinkActivity.LINKING) {
-            if (engine.pairWith(payload, pcLinkDeviceName(app))) {
-                sync(manual = false)
-            } else {
-                work.show(PcLinkMessage.FAILED)
+            when (engine.pairWith(payload, pcLinkDeviceName(app))) {
+                PairResult.PAIRED -> sync(manual = false)
+                PairResult.CODE_REFUSED -> work.show(PcLinkMessage.CODE_EXPIRED)
+                PairResult.UNREACHABLE -> work.show(PcLinkMessage.FAILED)
             }
         }
     }
 
     /** Calls the engine itself: WorkManager may never run on a Wi-Fi network without internet. */
-    fun syncNow() = work.run(PcLinkActivity.SYNCING) { sync(manual = true) }
+    fun syncNow() = work.run(PcLinkActivity.SYNCING) { sync(manual = true, barFrom = 2) }
 
     fun setEnabled(enabled: Boolean) {
         work.scope.launch {
@@ -221,17 +250,23 @@ class PcLinkViewModel internal constructor(
 
     fun sendPrevious() = work.run(PcLinkActivity.SYNCING) {
         engine.queueAllExisting()
-        sync(manual = false)
+        sync(manual = true, barFrom = 1)
     }
 
     fun unlink() = work.run(PcLinkActivity.UNLINKING) { engine.unlink() }
 
-    override fun onCleared() = work.show(null)
+    override fun onCleared() = work.left()
 
-    private suspend fun sync(manual: Boolean) {
-        val link = prefs.pcLinkFlow.first()?.takeIf { it.isActive } ?: return
+    /** One pass, with a bar if there are at least [barFrom] items to send. */
+    private suspend fun sync(manual: Boolean, barFrom: Int = Int.MAX_VALUE) {
+        fun usable(link: PcLink) = !link.revoked && (manual || link.enabled)
+
+        val link = prefs.pcLinkFlow.first()?.takeIf(::usable) ?: return
         work.status.update { it.copy(activity = PcLinkActivity.SYNCING) }
-        val outcome = engine.runOnce(manual)
+        val outcome = engine.runOnce(manual) { sent, total -> if (total >= barFrom) work.sending(sent, total) }
+        // A link that was dropped meanwhile says nothing about the PC.
+        val now = prefs.pcLinkFlow.first()
+        if (!outcome.reachable && (now == null || now.deviceToken != link.deviceToken || !usable(now))) return
         work.reached(link, outcome.reachable)
         if (!outcome.reachable) work.show(PcLinkMessage.FAILED)
     }
@@ -251,6 +286,7 @@ class PcLinkViewModel internal constructor(
 
     private companion object {
         const val TAG = "PcLinkViewModel"
+        const val RECHECK_AFTER_MS = 5_000L
     }
 }
 

@@ -13,9 +13,12 @@ import com.example.data.PdfDocumentEntity
 import com.example.data.PdfRepository
 import com.example.data.UnreadablePdfException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,6 +36,9 @@ data class SyncOutcome(
     val unauthorized: Boolean
 )
 
+/** How an attempt to pair ended. */
+enum class PairResult { PAIRED, CODE_REFUSED, UNREACHABLE }
+
 /** Sends this phone's documents and images to the paired PC and takes in the PC's PDFs. */
 class PcSyncEngine internal constructor(
     context: Context,
@@ -45,7 +51,9 @@ class PcSyncEngine internal constructor(
     private val content: PcSyncContent,
     private val backoff: PullBackoff = pullBackoff,
     /** Items there was not enough memory to prepare, once, as kind, key and fingerprint. */
-    private val outOfMemory: MutableSet<Triple<String, String, String>> = outOfMemoryItems
+    private val outOfMemory: MutableSet<Triple<String, String, String>> = outOfMemoryItems,
+    /** For what nobody waits for. */
+    private val background: CoroutineScope = backgroundScope
 ) {
     constructor(
         context: Context,
@@ -69,21 +77,27 @@ class PcSyncEngine internal constructor(
 
     /**
      * One pass in both directions. What fails is left for the next pass and does not hold up the rest.
-     * A [manual] pass, asked for by the user, also retries at once what failed to download before.
+     * A [manual] pass, asked for by the user, runs even with automatic sync switched off, and retries at
+     * once what failed to download before. [onProgress] is told how many of the items to send have been
+     * sent: before the first and after each.
      */
-    suspend fun runOnce(manual: Boolean = false): SyncOutcome = withContext(Dispatchers.IO) {
+    suspend fun runOnce(
+        manual: Boolean = false,
+        onProgress: (sent: Int, total: Int) -> Unit = { _, _ -> }
+    ): SyncOutcome = withContext(Dispatchers.IO) {
         passes.withLock {
             if (manual) backoff.clear()
             content.clearCache()
             repository.deleteStagingFiles()
-            val link = prefs.pcLinkFlow.first()?.takeIf { it.isActive }
+            val link = prefs.pcLinkFlow.first()?.takeIf { it.allows(manual) }
                 ?: return@withLock outcome(Progress(), reachable = false)
             val planned = markPending()
             val endpoint = findEndpoint(app, link) ?: return@withLock outcome(Progress(), reachable = false)
 
             val client = clientFactory(link, endpoint)
             val progress = Progress()
-            val stop = upload(client, link, planned, progress) ?: pull(client, link, progress)
+            val stop = upload(client, link, manual, planned, progress, onProgress)
+                ?: pull(client, link, manual, progress)
             // The token only stops working when the PC removed this phone; the owner has to link again.
             if (stop == Stop.UNAUTHORIZED) prefs.setPcRevoked(link.deviceToken)
             if (stop == null) prefs.setPcLastSync(link.deviceToken, System.currentTimeMillis())
@@ -105,10 +119,14 @@ class PcSyncEngine internal constructor(
      * there and is not sent. The PC's files are not marked: those are wanted. A failure changes nothing.
      * The same PC is asked to forget the pairing this one replaces, so it does not list the phone twice.
      */
-    suspend fun pairWith(payload: PairingPayload, deviceName: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun pairWith(payload: PairingPayload, deviceName: String): PairResult = withContext(Dispatchers.IO) {
         var replaced: PcLink? = null
         passes.withLock {
-            val link = pair(payload, deviceName) ?: return@withContext false
+            val link = when (val answer = pair(payload, deviceName)) {
+                is PairAnswer.Paired -> answer.link
+                PairAnswer.Refused -> return@withContext PairResult.CODE_REFUSED
+                PairAnswer.NoAnswer -> return@withContext PairResult.UNREACHABLE
+            }
             val old = prefs.pcLinkFlow.first()
             val registry = syncDao.all()
             val fromPc = registry.filter { it.state == "FROM_PC" }.map { it.localKey }.toSet()
@@ -127,7 +145,7 @@ class PcSyncEngine internal constructor(
         PcSyncScheduler.ensurePeriodic(app)
         PcSyncScheduler.requestSoon(app)
         replaced?.let { unpairReplaced(it) }
-        true
+        PairResult.PAIRED
     }
 
     /** Best effort: the new pairing stands whatever happens here. */
@@ -155,7 +173,7 @@ class PcSyncEngine internal constructor(
         PcSyncScheduler.requestSoon(app)
     }
 
-    /** Forgets the PC at once, then tells it if it can be found. */
+    /** Forgets the PC. Returns once that is done; the PC is told in the background, if it can be found. */
     suspend fun unlink() = withContext(Dispatchers.IO) {
         val link = prefs.pcLinkFlow.first()
         prefs.setPcLink(null)
@@ -163,18 +181,39 @@ class PcSyncEngine internal constructor(
         passes.withLock {
             if (prefs.pcLinkFlow.first() == null) syncDao.forgetPhoneItems()
         }
-        if (link != null) findEndpoint(app, link)?.let { clientFactory(link, it).unpair() }
+        if (link != null) background.launch { tellUnlinked(link) }
         Unit
     }
 
-    private suspend fun pair(payload: PairingPayload, deviceName: String): PcLink? {
-        suspend fun at(endpoint: PcEndpoint) = PcSyncClient.pair(payload, endpoint, deviceName, app)
+    private suspend fun tellUnlinked(link: PcLink) {
+        try {
+            withTimeoutOrNull(UNLINK_NOTICE_TIMEOUT_MS) {
+                findEndpoint(app, link)?.let { clientFactory(link, it).unpair() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "PC not told of the unlink: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** The first answer the PC gives, at the addresses of the code or else at those it advertises. */
+    private suspend fun pair(payload: PairingPayload, deviceName: String): PairAnswer {
+        suspend fun at(endpoints: List<PcEndpoint>): PairAnswer? {
+            for (endpoint in endpoints) {
+                val answer = PcSyncClient.pair(payload, endpoint, deviceName, app)
+                if (answer != PairAnswer.NoAnswer) return answer
+            }
+            return null
+        }
 
         val fromQr = payload.hosts.map { PcEndpoint(it, payload.port) }
-        return fromQr.firstNotNullOfOrNull { at(it) }
-            ?: PcDiscovery.discoverNsd(app, payload.fingerprintHex.take(PcDiscovery.FINGERPRINT_PREFIX_LENGTH))
-                .filter { it !in fromQr }
-                .firstNotNullOfOrNull { at(it) }
+        return at(fromQr)
+            ?: at(
+                PcDiscovery.discoverNsd(app, payload.fingerprintHex.take(PcDiscovery.FINGERPRINT_PREFIX_LENGTH))
+                    .filter { it !in fromQr }
+            )
+            ?: PairAnswer.NoAnswer
     }
 
     /**
@@ -196,11 +235,14 @@ class PcSyncEngine internal constructor(
     private suspend fun upload(
         client: PcSyncApi,
         link: PcLink,
+        manual: Boolean,
         planned: List<LocalItem>,
-        progress: Progress
+        progress: Progress,
+        onProgress: (Int, Int) -> Unit
     ): Stop? {
+        onProgress(0, planned.size)
         for (item in planned) {
-            if (!isCurrent(link)) return Stop.UNLINKED
+            if (!isCurrent(link, manual)) return Stop.UNLINKED
             var stop: Stop? = null
             val prepared = prepare(item)
             val row = if (prepared is Prepared.Unsendable) {
@@ -230,6 +272,7 @@ class PcSyncEngine internal constructor(
             }
             syncDao.upsert(row)
             if (row.state == "SYNCED") progress.uploaded++
+            onProgress(progress.uploaded, planned.size)
             if (stop != null) return stop
         }
         return null
@@ -266,7 +309,7 @@ class PcSyncEngine internal constructor(
         return if (content.isStorageLow()) Prepared.NotNow else Prepared.Unsendable
     }
 
-    private suspend fun pull(client: PcSyncApi, link: PcLink, progress: Progress): Stop? {
+    private suspend fun pull(client: PcSyncApi, link: PcLink, manual: Boolean, progress: Progress): Stop? {
         val files = try {
             client.listPcFiles()
         } catch (e: PcUnauthorizedException) {
@@ -276,7 +319,7 @@ class PcSyncEngine internal constructor(
         }
         val listed = files.map { it.fileId }.toSet()
         for (file in files) {
-            if (!isCurrent(link)) return Stop.UNLINKED
+            if (!isCurrent(link, manual)) return Stop.UNLINKED
             // Twice: the download and the copy in the library exist side by side for a moment.
             if (file.size > MAX_BYTES || file.size * 2 > content.cacheDir.usableSpace) continue
             val sha = file.sha256.lowercase()
@@ -366,10 +409,13 @@ class PcSyncEngine internal constructor(
 
     private suspend fun isAlive(docId: Long?) = docId != null && dao.getDocumentById(docId) != null
 
-    private suspend fun isCurrent(link: PcLink): Boolean {
+    private suspend fun isCurrent(link: PcLink, manual: Boolean): Boolean {
         val now = prefs.pcLinkFlow.first()
-        return now != null && now.isActive && now.deviceToken == link.deviceToken
+        return now != null && now.allows(manual) && now.deviceToken == link.deviceToken
     }
+
+    /** The user's switch is about automatic passes only. A removed link allows nothing. */
+    private fun PcLink.allows(manual: Boolean) = if (manual) !revoked else isActive
 
     /** After a failed request: null if the PC is fine and only that request failed. */
     private suspend fun connectionProblem(client: PcSyncApi): Stop? = when (client.checkStatus()) {
@@ -386,6 +432,8 @@ class PcSyncEngine internal constructor(
     companion object {
         private const val TAG = "PcSyncEngine"
         private const val REPLACED_UNPAIR_TIMEOUT_MS = 3_000L
+        private const val UNLINK_NOTICE_TIMEOUT_MS = 30_000L
+        private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val WAITING = setOf("PENDING", "SKIPPED")
 
         // One at a time in the whole process: a pass must never see half of what another one does.

@@ -31,6 +31,16 @@ enum class PcStatus { OK, UNAUTHORIZED, UNREACHABLE }
 
 data class PcFile(val fileId: String, val name: String, val sha256: String, val size: Long)
 
+/** How the PC answered a pairing code. */
+sealed interface PairAnswer {
+    data class Paired(val link: PcLink) : PairAnswer
+
+    /** The code has expired or was already used. */
+    object Refused : PairAnswer
+
+    object NoAnswer : PairAnswer
+}
+
 /** The PC no longer accepts this phone's token. */
 class PcUnauthorizedException : IOException("The PC removed this link")
 
@@ -228,13 +238,13 @@ class PcSyncClient internal constructor(
     }
 
     companion object {
-        /** Exchanges the one-time code for a token. Returns null if that fails. */
+        /** Exchanges the one-time code for a token. */
         suspend fun pair(
             payload: PairingPayload,
             endpoint: PcEndpoint,
             deviceName: String,
             context: Context? = null
-        ): PcLink? = try {
+        ): PairAnswer = try {
             val body = JSONObject().put("code", payload.code).put("deviceName", deviceName)
                 .toString().toByteArray(Charsets.UTF_8)
             val url = URL("https", endpoint.host, endpoint.port, "/v1/pair")
@@ -247,9 +257,11 @@ class PcSyncClient internal constructor(
                 setFixedLengthStreamingMode(body.size)
             }) { connection ->
                 connection.outputStream.use { it.write(body) }
-                if (connection.responseCode != 200) return@call null
+                val code = connection.responseCode
+                if (code == 403) return@call PairAnswer.Refused
+                if (code != 200) return@call PairAnswer.NoAnswer
                 val answer = json { JSONObject(connection.text()) }
-                PcLink(
+                val link = PcLink(
                     pcName = json { answer.getString("pcName") },
                     fingerprintHex = payload.fingerprintHex,
                     deviceToken = json { answer.getString("token") },
@@ -259,9 +271,10 @@ class PcSyncClient internal constructor(
                     enabled = true,
                     pairedAt = System.currentTimeMillis()
                 )
+                PairAnswer.Paired(link)
             }
         } catch (e: IOException) {
-            null
+            PairAnswer.NoAnswer
         }
     }
 }

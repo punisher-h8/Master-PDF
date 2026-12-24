@@ -43,6 +43,8 @@ sealed interface AppStrings {
     val pcLinkSyncing: String
     val pcLinkScannerUnavailable: String
     val pcLinkNotLinked: String
+    val pcLinkCodeExpired: String
+    fun pcLinkProgress(sent: Int, total: Int): String
     fun pcLinkLinkedTo(name: String): String
     fun pcLinkLastSync(time: String): String
     fun pcLinkPending(count: Int): String
@@ -995,6 +997,8 @@ object EnglishStrings : AppStrings {
     override val pcLinkSyncing = "Syncing…"
     override val pcLinkScannerUnavailable = "The code scanner isn't ready. Check the internet connection and try again."
     override val pcLinkNotLinked = "Not linked"
+    override val pcLinkCodeExpired = "This code has expired or was already used. Show a new code on the computer and scan it."
+    override fun pcLinkProgress(sent: Int, total: Int) = "Sent $sent of $total"
     override fun pcLinkLinkedTo(name: String) = "Linked to $name"
     override fun pcLinkLastSync(time: String) = "Last sync: $time"
     override fun pcLinkPending(count: Int) = "Waiting to send: $count"
@@ -1393,6 +1397,8 @@ object ArabicStrings : AppStrings {
     override val pcLinkSyncing = "جارٍ المزامنة…"
     override val pcLinkScannerUnavailable = "ماسح الرموز غير جاهز. تحقق من الإنترنت وحاول مجددًا."
     override val pcLinkNotLinked = "غير مرتبط"
+    override val pcLinkCodeExpired = "انتهت صلاحية هذا الرمز أو استُخدم من قبل. اعرض رمزًا جديدًا على الكمبيوتر وامسحه."
+    override fun pcLinkProgress(sent: Int, total: Int) = "أُرسل $sent من $total"
     override fun pcLinkLinkedTo(name: String) = "مرتبط بـ $name"
     override fun pcLinkLastSync(time: String) = "آخر مزامنة: $time"
     override fun pcLinkPending(count: Int) = "بانتظار الإرسال: $count"

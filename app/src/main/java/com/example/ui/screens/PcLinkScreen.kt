@@ -34,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -43,7 +44,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,12 +59,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.UiSoundType
 import com.example.data.AppPreferencesRepository
 import com.example.data.PcLink
 import com.example.ui.PcLinkActivity
 import com.example.ui.PcLinkMessage
+import com.example.ui.PcLinkProgress
 import com.example.ui.PcLinkUiState
 import com.example.ui.PcLinkViewModel
 import com.example.ui.components.rememberUiFeedbackAction
@@ -83,7 +85,10 @@ import java.util.Locale
 fun PcLinkScreen(viewModel: PcLinkViewModel, onBack: () -> Unit, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    LaunchedEffect(viewModel) { viewModel.refreshStatus() }
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshStatus()
+        onPauseOrDispose {}
+    }
     PcLinkContent(
         state = state,
         onBack = onBack,
@@ -110,6 +115,7 @@ fun PcLinkContent(
 ) {
     val strings = LocalAppStrings.current
     val tap = rememberUiFeedbackAction()
+    val toggle = rememberUiFeedbackAction(UiSoundType.TOGGLE)
     var confirmingUnlink by rememberSaveable { mutableStateOf(false) }
 
     // Sets the colour of the text, which would otherwise be black in dark mode too.
@@ -133,7 +139,12 @@ fun PcLinkContent(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                state.activity?.let { BusyRow(it, strings) }
+                val progress = state.progress
+                if (progress != null) {
+                    ProgressRow(progress, strings)
+                } else {
+                    state.activity?.let { BusyRow(it, strings) }
+                }
                 state.message?.let { Notice(it.text(strings)) }
 
                 if (!state.linked) {
@@ -156,7 +167,7 @@ fun PcLinkContent(
                         SyncCard(
                             state,
                             strings,
-                            onSetEnabled = { tap(); onSetEnabled(it) },
+                            onSetEnabled = { toggle(); onSetEnabled(it) },
                             onSyncNow = { tap(); onSyncNow() },
                             onSendPrevious = { tap(); onSendPrevious() }
                         )
@@ -231,6 +242,17 @@ private fun BusyRow(activity: PcLinkActivity, strings: AppStrings) {
 }
 
 @Composable
+private fun ProgressRow(progress: PcLinkProgress, strings: AppStrings) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LinearProgressIndicator(
+            progress = { progress.sent.toFloat() / progress.total.coerceAtLeast(1) },
+            modifier = Modifier.fillMaxWidth().testTag("pc_link_progress")
+        )
+        Text(strings.pcLinkProgress(progress.sent, progress.total))
+    }
+}
+
+@Composable
 private fun Notice(text: String) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -244,6 +266,7 @@ private fun Notice(text: String) {
 
 private fun PcLinkMessage.text(strings: AppStrings) = when (this) {
     PcLinkMessage.INVALID_CODE -> strings.pcLinkInvalidCode
+    PcLinkMessage.CODE_EXPIRED -> strings.pcLinkCodeExpired
     PcLinkMessage.FAILED -> strings.pcLinkFailed
     PcLinkMessage.SCANNER_UNAVAILABLE -> strings.pcLinkScannerUnavailable
 }
@@ -326,7 +349,7 @@ private fun SyncCard(
         }
         Button(
             onClick = onSyncNow,
-            enabled = !state.busy && state.enabled,
+            enabled = !state.busy,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pc_link_sync_now")
         ) {

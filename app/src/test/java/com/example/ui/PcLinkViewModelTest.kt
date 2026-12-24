@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -13,14 +14,17 @@ import com.example.data.PcLink
 import com.example.data.PdfDocumentEntity
 import com.example.data.PdfRepository
 import com.example.sync.FakePc
+import com.example.sync.PairingPayload
 import com.example.sync.PcEndpoint
 import com.example.sync.PcStatus
 import com.example.sync.PcSyncContent
 import com.example.sync.PcSyncEngine
 import com.example.sync.PullBackoff
 import com.example.sync.SyncItemEntity
+import com.example.sync.TestHttpsServer
 import com.example.sync.UploadResult
 import com.example.sync.fakeCloudStorage
+import com.example.sync.reply
 import com.google.mlkit.common.MlKitException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -36,6 +41,8 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
@@ -43,6 +50,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -58,6 +66,9 @@ class PcLinkViewModelTest {
     private val prefs = AppPreferencesRepository(context)
     private val pc = FakePc()
     private var found: PcEndpoint? = PcEndpoint("192.168.1.5", 53317)
+    private var onFind: suspend () -> Unit = {}
+    private var finds = 0
+    private var clock = 0L
     private val link = PcLink("Desk", "a".repeat(64), "token", 53317, emptyList(), null, enabled = true, pairedAt = 1L)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val work = PcLinkWork(scope)
@@ -77,10 +88,11 @@ class PcLinkViewModelTest {
         engine = PcSyncEngine(
             context, repository, dao, syncDao, prefs,
             clientFactory = { _, _ -> pc },
-            findEndpoint = { _, _ -> found },
+            findEndpoint = { _, _ -> finds++; onFind(); found },
             content = PcSyncContent(context, repository, dao) { _, _, _ -> null },
             backoff = PullBackoff { 0L },
-            outOfMemory = mutableSetOf()
+            outOfMemory = mutableSetOf(),
+            background = CoroutineScope(Dispatchers.Unconfined)
         )
         runBlocking { prefs.setPcLink(null) }
     }
@@ -98,7 +110,7 @@ class PcLinkViewModelTest {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                PcLinkViewModel(context, engine, prefs, syncDao, work) as T
+                PcLinkViewModel(context, engine, prefs, syncDao, work) { clock } as T
         }
         return ViewModelProvider(store, factory)[key, PcLinkViewModel::class.java]
     }
@@ -133,9 +145,10 @@ class PcLinkViewModelTest {
     @Test
     fun aCancelledScanIsSilent_andAScannerThatCannotStartIsNot() {
         val vm = viewModel()
-        vm.onScanFailed(MlKitException("cancelled", MlKitException.CODE_SCANNER_CANCELLED))
+        assertFalse(vm.onScanFailed(MlKitException("cancelled", MlKitException.CODE_SCANNER_CANCELLED)))
+        assertNull(work.status.value.message)
         assertNull(vm.await { true }.message)
-        vm.onScanFailed(MlKitException("downloading", MlKitException.UNAVAILABLE))
+        assertTrue(vm.onScanFailed(MlKitException("downloading", MlKitException.UNAVAILABLE)))
         vm.await { it.message == PcLinkMessage.SCANNER_UNAVAILABLE }
     }
 
@@ -147,12 +160,113 @@ class PcLinkViewModelTest {
         vm.refreshStatus()
         vm.await { it.reachable == true }
         found = null
+        clock += 5_000
         vm.refreshStatus()
         vm.await { it.reachable == false }
         found = PcEndpoint("192.168.1.5", 53317)
         pc.status = PcStatus.UNAUTHORIZED
+        clock += 5_000
         vm.refreshStatus()
         vm.await { it.revoked }
+    }
+
+    @Test
+    fun comingBackToTheScreen_checksAtMostEveryFewSeconds() {
+        linked()
+        val vm = viewModel()
+        vm.await { it.linked }
+        vm.refreshStatus()
+        vm.await { it.reachable == true }
+        clock += 4_999
+        vm.refreshStatus()
+        assertEquals(1, finds)
+        found = null
+        clock += 1
+        vm.refreshStatus()
+        vm.await { it.reachable == false }
+        assertEquals(2, finds)
+    }
+
+    @Test
+    fun aRefusedCode_saysItExpired() {
+        TestHttpsServer().use { server ->
+            server.handler = { exchange, _ -> exchange.reply(403) }
+            shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+            val vm = viewModel()
+            // A scanned code cannot name this computer itself, so it is handed over already read.
+            vm.pair(PairingPayload("Desk", listOf("127.0.0.1"), server.port, server.fingerprint, "used"))
+            vm.await { !it.busy && it.message == PcLinkMessage.CODE_EXPIRED && !it.linked }
+        }
+    }
+
+    @Test
+    fun switchedOff_syncNowAndSendPreviousStillWork() {
+        linked(link.copy(enabled = false))
+        addDocument("A")
+        val vm = viewModel()
+        vm.syncNow()
+        vm.await { !it.busy && it.reachable == true && it.lastSyncAt != null && !it.enabled }
+        assertEquals(1, pc.uploads.size)
+        vm.sendPrevious()
+        runBlocking { withTimeout(10_000) { while (pc.uploads.size < 2) delay(10) } }
+    }
+
+    @Test
+    fun sendingPrevious_showsItsProgress_andSoDoesAManualSyncOfSeveral() {
+        linked()
+        addDocument("A")
+        val release = CompletableDeferred<Unit>()
+        pc.answer = { release.await(); UploadResult.SAVED }
+        val vm = viewModel()
+        vm.sendPrevious()
+        vm.await { it.progress == PcLinkProgress(0, 1) }
+        release.complete(Unit)
+        vm.await { !it.busy && it.progress == null }
+
+        // One item alone needs no bar on a manual sync.
+        val second = CompletableDeferred<Unit>()
+        pc.answer = { second.await(); UploadResult.SAVED }
+        addDocument("B")
+        vm.syncNow()
+        runBlocking { withTimeout(10_000) { while (pc.uploads.size < 2) delay(10) } }
+        assertNull(work.status.value.progress)
+        second.complete(Unit)
+        vm.await { !it.busy }
+
+        val third = CompletableDeferred<Unit>()
+        pc.answer = { if (it.title == "D") third.await(); UploadResult.SAVED }
+        addDocument("C")
+        addDocument("D")
+        vm.syncNow()
+        vm.await { it.progress == PcLinkProgress(1, 2) }
+        third.complete(Unit)
+        vm.await { !it.busy && it.progress == null }
+    }
+
+    @Test
+    fun aPcThatIsGoneByTheTimeThePassEnds_isNotReportedUnreachable() {
+        linked()
+        found = null
+        onFind = { prefs.setPcLink(null) }
+        val vm = viewModel()
+        vm.syncNow()
+        vm.await { !it.busy && !it.linked }
+        assertNull(work.status.value.message)
+    }
+
+    @Test
+    fun aFailureAfterTheScreenWasLeft_isNotShownLater() {
+        linked()
+        found = null
+        val release = CompletableDeferred<Unit>()
+        onFind = { release.await() }
+        val vm = viewModel()
+        vm.syncNow()
+        vm.await { it.busy }
+        store.clear()
+        release.complete(Unit)
+        runBlocking { withTimeout(10_000) { work.status.first { it.activity == null } } }
+        assertNull(viewModel("again").await { it.linked }.message)
     }
 
     @Test

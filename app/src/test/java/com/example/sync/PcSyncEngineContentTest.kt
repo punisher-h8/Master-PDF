@@ -19,13 +19,16 @@ import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -80,7 +83,8 @@ class PcSyncEngineContentTest {
             findEndpoint = { _, _ -> found },
             content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
             backoff = PullBackoff { clock },
-            outOfMemory = mutableSetOf()
+            outOfMemory = mutableSetOf(),
+            background = CoroutineScope(Dispatchers.Unconfined)
         )
         gallery = Robolectric.buildContentProvider(FakeGallery::class.java).create("media").get()
         gallery.folder = folder.newFolder()
@@ -563,6 +567,65 @@ class PcSyncEngineContentTest {
     // What the screen shows
 
     @Test
+    fun switchedOff_onlyAManualPassSyncs_andARemovedLinkStaysBlocked() = runBlocking {
+        addDocument("A")
+        addDocument("B")
+        pc.put("f1", "Book.pdf", "%PDF1 book")
+        prefs.setPcSyncEnabled(false)
+        assertEquals(SyncOutcome(0, 0, 0, reachable = false, unauthorized = false), engine.runOnce())
+        assertTrue(pc.uploads.isEmpty())
+        assertEquals(SyncOutcome(2, 1, 0, reachable = true, unauthorized = false), engine.runOnce(manual = true))
+
+        prefs.setPcRevoked("token")
+        addDocument("C")
+        assertEquals(SyncOutcome(0, 0, 0, reachable = false, unauthorized = false), engine.runOnce(manual = true))
+        assertEquals(2, pc.uploads.size)
+    }
+
+    @Test
+    fun switchingOffDuringAPass_stopsABackgroundOne_butNotAManualOne() = runBlocking {
+        addDocument("A")
+        addDocument("B")
+        pc.answer = { runBlocking { prefs.setPcSyncEnabled(false) }; UploadResult.SAVED }
+        assertEquals(1, engine.runOnce().uploaded)
+
+        prefs.setPcSyncEnabled(true)
+        addDocument("C")
+        pc.uploads.clear()
+        assertEquals(2, engine.runOnce(manual = true).uploaded)
+    }
+
+    @Test
+    fun progress_isToldAfterEachItem() = runBlocking {
+        addDocument("A")
+        addDocument("B")
+        addDocument("C")
+        pc.answer = { if (it.title == "B") UploadResult.BUSY else UploadResult.SAVED }
+        val told = mutableListOf<Pair<Int, Int>>()
+        engine.runOnce(manual = true) { sent, total -> told += sent to total }
+        assertEquals(listOf(0 to 3, 1 to 3, 1 to 3, 2 to 3), told)
+    }
+
+    @Test
+    fun unlink_doesNotWaitForThePc() = runBlocking {
+        val answer = CompletableDeferred<PcEndpoint?>()
+        val slow = PcSyncEngine(
+            context, repository, dao, syncDao, prefs,
+            clientFactory = { _, _ -> pc },
+            findEndpoint = { _, _ -> answer.await() },
+            content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
+            backoff = PullBackoff { clock },
+            outOfMemory = mutableSetOf(),
+            background = CoroutineScope(Dispatchers.Unconfined)
+        )
+        withTimeout(5_000) { slow.unlink() }
+        assertNull(prefs.pcLinkFlow.first())
+        assertEquals(0, pc.unpaired)
+        answer.complete(PcEndpoint("192.168.1.5", 53317))
+        assertEquals(1, pc.unpaired)
+    }
+
+    @Test
     fun aPassThatReachesThePc_recordsItsTime_untilTheLinkChanges() = runBlocking {
         assertNull(prefs.pcLastSyncFlow.first())
         found = null
@@ -606,11 +669,11 @@ class PcSyncEngineContentTest {
         TestHttpsServer().use { server ->
             server.handler = { exchange, _ -> exchange.reply(200, """{"deviceId":"d","token":"new","pcName":"Desk"}""") }
             val payload = PairingPayload("Desk", listOf("127.0.0.1"), server.port, server.fingerprint, "code")
-            assertTrue(engine.pairWith(payload, "Phone"))
+            assertEquals(PairResult.PAIRED, engine.pairWith(payload, "Phone"))
             assertEquals("new", prefs.pcLinkFlow.first()!!.deviceToken)
 
             server.handler = { exchange, _ -> exchange.reply(403) }
-            assertFalse(engine.pairWith(payload, "Phone"))
+            assertEquals(PairResult.CODE_REFUSED, engine.pairWith(payload, "Phone"))
             assertEquals("new", prefs.pcLinkFlow.first()!!.deviceToken)
         }
         pc.put("f1", "Waiting.pdf", "%PDF1 waiting")
@@ -631,7 +694,8 @@ class PcSyncEngineContentTest {
         findEndpoint = { _, _ -> found },
         content = PcSyncContent(context, repository, dao) { _, _, target -> render(target) },
         backoff = PullBackoff { clock },
-        outOfMemory = mutableSetOf()
+        outOfMemory = mutableSetOf(),
+        background = CoroutineScope(Dispatchers.Unconfined)
     )
 
     private fun TestHttpsServer.pairingAnswers(token: String, onDelete: (HttpExchange) -> Unit = { it.reply(200) }) {
@@ -654,7 +718,7 @@ class PcSyncEngineContentTest {
         TestHttpsServer().use { server ->
             prefs.setPcLink(link.copy(fingerprintHex = server.fingerprint, revoked = true))
             server.pairingAnswers("new")
-            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
+            assertEquals(PairResult.PAIRED, realClientEngine().pairWith(server.payload(), "Phone"))
             assertEquals(listOf("/v1/pair" to "Bearer token"), server.unpairs())
             assertEquals("new", prefs.pcLinkFlow.first()!!.deviceToken)
         }
@@ -665,8 +729,8 @@ class PcSyncEngineContentTest {
         noWifi()
         TestHttpsServer().use { server ->
             server.pairingAnswers("new") // The old link is to a PC with another fingerprint.
-            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
-            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
+            assertEquals(PairResult.PAIRED, realClientEngine().pairWith(server.payload(), "Phone"))
+            assertEquals(PairResult.PAIRED, realClientEngine().pairWith(server.payload(), "Phone"))
             assertEquals(emptyList<Any>(), server.unpairs())
         }
     }
@@ -678,7 +742,7 @@ class PcSyncEngineContentTest {
             prefs.setPcLink(link.copy(fingerprintHex = server.fingerprint))
             server.pairingAnswers("new") { Thread.sleep(20_000) }
             val started = System.nanoTime()
-            assertTrue(realClientEngine().pairWith(server.payload(), "Phone"))
+            assertEquals(PairResult.PAIRED, realClientEngine().pairWith(server.payload(), "Phone"))
             assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
             assertEquals(1, server.unpairs().size)
             assertEquals("new", prefs.pcLinkFlow.first()!!.deviceToken)
@@ -726,12 +790,12 @@ class PcSyncEngineContentTest {
         TestHttpsServer().use { server ->
             val payload = PairingPayload("Desk", listOf("127.0.0.1"), server.port, server.fingerprint, "code")
             server.handler = { exchange, _ -> exchange.reply(403) }
-            assertFalse(engine.pairWith(payload, "Phone"))
+            assertEquals(PairResult.CODE_REFUSED, engine.pairWith(payload, "Phone"))
             assertEquals(before, syncDao.all())
             assertEquals(link.copy(revoked = true), prefs.pcLinkFlow.first())
 
             server.handler = { exchange, _ -> exchange.reply(200, """{"deviceId":"d","token":"new","pcName":"Desk"}""") }
-            assertTrue(engine.pairWith(payload, "Phone"))
+            assertEquals(PairResult.PAIRED, engine.pairWith(payload, "Phone"))
         }
         assertTrue(prefs.pcLinkFlow.first()!!.isActive)
         val states = syncDao.all().groupBy { it.state }.mapValues { (_, rows) -> rows.size }
