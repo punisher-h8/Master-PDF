@@ -168,6 +168,8 @@ dependencies {
   implementation(libs.androidx.biometric)
   implementation(libs.androidx.fragment.ktx)
   implementation(libs.googleid)
+  // Access to the hidden app folder of the user's own Drive (see drive/DriveAuthorizer).
+  implementation(libs.play.services.auth)
   implementation(libs.firebase.appcheck.playintegrity)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)

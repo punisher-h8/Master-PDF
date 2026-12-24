@@ -1,0 +1,67 @@
+package com.example.drive
+
+import android.accounts.Account
+import android.content.Context
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.tasks.await
+import java.io.IOException
+
+/** The only access the app asks for: a hidden folder of its own. Nothing else in Drive is visible to it. */
+internal const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
+
+/** Gives access tokens. They are kept by Google Play services, never by the app. */
+interface DriveAuthorizer {
+    /**
+     * Never shows anything. Throws [DrivePermissionException] if the user has to agree first, and another
+     * IOException if that cannot be told right now.
+     */
+    suspend fun token(account: DriveAccount): String
+
+    /** Has the next [token] be a new one. */
+    suspend fun clear(token: String)
+}
+
+class GoogleDriveAuthorizer(context: Context) : DriveAuthorizer {
+    private val client = Identity.getAuthorizationClient(context.applicationContext)
+
+    override suspend fun token(account: DriveAccount): String {
+        if (account.email.isBlank()) throw DriveRejectedException("no Google account")
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_SCOPE)))
+            // Without it another account on the phone could be used.
+            .setAccount(Account(account.email, "com.google"))
+            .build()
+        val result = try {
+            client.authorize(request).await()
+        } catch (e: ApiException) {
+            throw authorizationFailure(e.statusCode)
+        }
+        if (result.hasResolution()) throw DrivePermissionException(result.pendingIntent)
+        return result.accessToken ?: throw DriveRejectedException("no token")
+    }
+
+    override suspend fun clear(token: String) {
+        try {
+            client.clearToken(ClearTokenRequest.builder().setToken(token).build()).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            // The retry then fails like the first try did.
+        }
+    }
+}
+
+internal fun authorizationFailure(statusCode: Int): IOException = when (statusCode) {
+    CommonStatusCodes.NETWORK_ERROR, CommonStatusCodes.TIMEOUT, CommonStatusCodes.INTERRUPTED ->
+        IOException("Google Play services has no connection")
+    // The account was removed from the phone, or needs its password again.
+    CommonStatusCodes.SIGN_IN_REQUIRED, CommonStatusCodes.INVALID_ACCOUNT, CommonStatusCodes.RESOLUTION_REQUIRED ->
+        DrivePermissionException()
+    else -> DriveRejectedException("authorization status $statusCode")
+}
