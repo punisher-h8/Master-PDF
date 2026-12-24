@@ -4,15 +4,10 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import com.example.cloud.CloudFileStorage
 import com.example.cloud.CloudPdfProject
-import com.example.cloud.CloudUploadWorker
+import com.example.drive.DriveBackupDao
+import com.example.drive.DriveBackupScheduler
+import com.example.drive.fileFingerprint
 import com.example.ocr.PdfArabicOcrEngine
 import com.example.ocr.ocrExtractText
 import com.example.pdf.PdfCompareEngine
@@ -37,7 +32,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /** Android cannot open the PDF: it is damaged or needs a password. */
 class UnreadablePdfException : Exception("The PDF cannot be read")
@@ -48,8 +42,8 @@ class DocumentLockedException : Exception("The document is locked")
 class PdfRepository(
     private val context: Context,
     private val dao: PdfDao,
-    private val cloudFileStorage: CloudFileStorage = CloudFileStorage(),
-    private val syncDao: SyncDao = FolioDatabase.getInstance(context).syncDao()
+    private val syncDao: SyncDao = FolioDatabase.getInstance(context).syncDao(),
+    private val driveDao: DriveBackupDao = FolioDatabase.getInstance(context).driveBackupDao()
 ) {
     val allDocuments: Flow<List<PdfDocumentEntity>> = dao.observeAllDocuments()
     val allBookmarks: Flow<List<BookmarkWithDocument>> = dao.observeAllBookmarksWithDocuments()
@@ -255,6 +249,7 @@ class PdfRepository(
                 newThumbnail = null
             }
             doc.thumbnailPath?.let { File(it).delete() }
+            DriveBackupScheduler.requestSoon(context)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -297,96 +292,87 @@ class PdfRepository(
         }
     }
 
-    /**
-     * Uploads the real PDF binary behind [doc] to Cloud Storage so it can be fully restored
-     * (not just its metadata) after [restoreFromCloudProject] on another device.
-     */
-    suspend fun uploadDocumentToCloud(
-        userId: String,
-        cloudProjectId: String,
-        doc: PdfDocumentEntity
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!doc.isLocalFile) {
-            return@withContext Result.failure(IllegalStateException("Document has no local file to upload."))
-        }
-        cloudFileStorage.uploadProjectFile(userId, cloudProjectId, File(doc.uriString))
+    /** Notes that [documentId] is the user's cloud project [projectId], for the backup to Drive. */
+    suspend fun linkDriveBackup(uid: String, projectId: String, documentId: Long) = withContext(Dispatchers.IO) {
+        driveDao.claim(uid, projectId, documentId)
+        DriveBackupScheduler.requestSoon(context)
+    }
+
+    /** Has the Drive file of a deleted project deleted too, later if there is no connection now. */
+    suspend fun queueDriveDeletion(uid: String, projectId: String) = withContext(Dispatchers.IO) {
+        driveDao.queueDeletion(uid, projectId)
+        DriveBackupScheduler.requestSoon(context)
+    }
+
+    /** The document of a cloud project, if its file is on the phone. */
+    suspend fun localDocumentOf(projectId: String): Long? = withContext(Dispatchers.IO) {
+        dao.getDocumentsByCloudId(projectId).firstOrNull { File(it.uriString).exists() }?.id
     }
 
     /**
-     * Schedules [doc]'s binary backup to Cloud Storage as a background [CloudUploadWorker]
-     * instead of uploading it inline and giving up on failure. WorkManager persists this
-     * across process death and retries with backoff once a network is available, so a backup
-     * started while offline (or interrupted by the app closing) still eventually completes.
+     * Moves a PDF from the user's Drive into the library and returns the id of its document. A document
+     * that only lost its file gets it back. Throws [UnreadablePdfException] if Android cannot open it.
      */
-    fun enqueueCloudBinaryUpload(documentId: Long, userId: String, cloudProjectId: String) {
-        val request = OneTimeWorkRequestBuilder<CloudUploadWorker>()
-            .setInputData(CloudUploadWorker.inputData(documentId, cloudProjectId))
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            CloudUploadWorker.uniqueWorkName(cloudProjectId),
-            ExistingWorkPolicy.REPLACE,
-            request
-        )
-    }
-
-    suspend fun restoreFromCloudProject(userId: String, project: CloudPdfProject): Result<PdfDocumentEntity> =
+    suspend fun addRestoredPdf(file: File, project: CloudPdfProject, uid: String, driveFileId: String): Long =
         withContext(Dispatchers.IO) {
-            val existingLocal = dao.getDocumentByCloudId(project.id)
-            if (existingLocal != null && File(existingLocal.uriString).exists()) {
-                return@withContext Result.success(existingLocal)
-            }
-
-            // Prefer restoring the real PDF binary from Cloud Storage so the document is a
-            // byte-for-byte match, not a reconstructed text stub.
-            val pdfsDir = File(context.filesDir, "pdfs").apply { if (!exists()) mkdirs() }
-            val downloadTarget = File(pdfsDir, "cloud_${project.id}.pdf")
-            val downloaded = cloudFileStorage.downloadProjectFile(userId, project.id, downloadTarget)
-            val fromBinary = downloaded.getOrNull()?.let { file ->
-                val info = PdfEngine.inspectLocalPdf(context, file, project.title)
-                if (info == null) {
-                    runCatching { file.delete() }
-                    null
-                } else {
-                    val entity = PdfDocumentEntity(
-                        title = info.title,
-                        uriString = file.absolutePath,
-                        isLocalFile = true,
-                        fileSizeBytes = info.fileSizeBytes,
-                        pageCount = info.pageCount,
-                        sourceType = project.sourceType,
-                        thumbnailPath = info.thumbnailPath,
-                        cloudProjectId = project.id,
-                        editableBody = project.editableBody,
-                        subtitle = project.subtitle,
-                        isFavorite = project.favorite,
-                        lastReadPage = project.lastReadPage.toInt().coerceAtLeast(0)
-                    )
-                    val id = insertDocument(entity)
-                    Result.success(entity.copy(id = id))
+            val stored = PdfEngine.syncedPdfFile(context)
+            var thumbnail: String? = null
+            var added = false
+            try {
+                if (!moveIntoPlace(file, stored)) throw IOException("The file could not be moved")
+                val info = PdfEngine.inspectLocalPdf(context, stored, project.title)
+                thumbnail = info?.thumbnailPath
+                if (info == null || info.pageCount == 0) throw UnreadablePdfException()
+                val old = dao.getDocumentsByCloudId(project.id).firstOrNull()
+                val entity = (old ?: PdfDocumentEntity(
+                    title = project.title,
+                    uriString = "",
+                    isLocalFile = true,
+                    fileSizeBytes = 0,
+                    pageCount = 0,
+                    sourceType = project.sourceType,
+                    cloudProjectId = project.id,
+                    editableBody = project.editableBody,
+                    subtitle = project.subtitle,
+                    isFavorite = project.favorite,
+                    lastReadPage = project.lastReadPage.toInt().coerceAtLeast(0)
+                )).copy(
+                    uriString = stored.absolutePath,
+                    fileSizeBytes = info.fileSizeBytes,
+                    pageCount = info.pageCount,
+                    thumbnailPath = info.thumbnailPath
+                )
+                // A cancellation must not delete the file of a document that is already in the library.
+                withContext(NonCancellable) {
+                    val id = driveDao.saveRestored(uid, project.id, entity, fileFingerprint(stored), driveFileId)
+                    added = true
+                    if (old == null) restoreAnnotationsForProject(id, project)
+                    PcSyncScheduler.requestSoon(context)
+                    id
+                }
+            } finally {
+                if (!added) {
+                    stored.delete()
+                    thumbnail?.let { File(it).delete() }
                 }
             }
-            if (fromBinary != null) {
-                fromBinary.onSuccess { restored -> restoreAnnotationsForProject(restored.id, project) }
-                return@withContext fromBinary
-            }
-
-            // Fallback for projects synced before Cloud Storage backup existed (or whose
-            // binary is unavailable): reconstruct a text-based placeholder from metadata.
-            val body = project.editableBody?.takeIf { it.isNotBlank() }
-                ?: "Project restored from Master PDF Cloud\n\nTitle: ${project.title}\nSource: ${project.sourceType}\nOriginal Pages: ${project.pageCount}"
-            val result = createTextPdf(
-                title = project.title,
-                subtitle = project.subtitle.orEmpty(),
-                bodyText = body,
-                paperStyle = project.paperStyleEnum(),
-                pageSize = project.pageSizeEnum(),
-                existingCloudId = project.id
-            )
-            result.onSuccess { restored -> restoreAnnotationsForProject(restored.id, project) }
-            result
         }
+
+    /** Makes the PDF of a project again from the text it was written with. Null if it has none. */
+    suspend fun rebuildFromText(uid: String, project: CloudPdfProject): Result<PdfDocumentEntity>? {
+        val body = project.editableBody?.takeIf { it.isNotBlank() } ?: return null
+        return createTextPdf(
+            title = project.title,
+            subtitle = project.subtitle.orEmpty(),
+            bodyText = body,
+            paperStyle = project.paperStyleEnum(),
+            pageSize = project.pageSizeEnum(),
+            existingCloudId = project.id
+        ).onSuccess { restored ->
+            restoreAnnotationsForProject(restored.id, project)
+            linkDriveBackup(uid, project.id, restored.id)
+        }
+    }
 
     private suspend fun restoreAnnotationsForProject(documentId: Long, project: CloudPdfProject) {
         project.annotationsSummary?.takeIf { it.isNotBlank() }?.lines()?.forEach { line ->

@@ -75,7 +75,7 @@ class PcSyncEngineContentTest {
     @Before
     fun setUp() = runBlocking {
         database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
-        repository = PdfRepository(context, dao, fakeCloudStorage(context), syncDao)
+        repository = PdfRepository(context, dao, syncDao, database.driveBackupDao())
         engine = PcSyncEngine(
             context, repository, dao, syncDao, prefs,
             clientFactory = { _, _ -> pc },

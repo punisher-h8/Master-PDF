@@ -128,6 +128,8 @@ import java.util.Locale
 fun LibraryScreen(
     uiState: LibraryUiState,
     isSignedIn: Boolean,
+    /** The documents whose PDF file is in the user's Drive as it is now. */
+    backedUpDocuments: Set<Long>,
     bookmarkCount: Int,
     onOpenBookmarks: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -424,7 +426,7 @@ fun LibraryScreen(
                         items(uiState.documents, key = { it.id }) { doc ->
                             PdfGridCard(
                                 doc = doc,
-                                showCloudBadge = isSignedIn && !doc.cloudProjectId.isNullOrBlank(),
+                                showCloudBadge = doc.id in backedUpDocuments,
                                 onClick = { onDocumentClick(doc) },
                                 onToggleFavorite = { onToggleFavorite(doc) },
                                 onAskAi = { onAskAiDocument(doc) },
@@ -1024,7 +1026,7 @@ private fun PdfGridCard(
                     }
                 }
 
-                // Cloud synced & Lock badges bottom-start
+                // Backed up & Lock badges bottom-start
                 if (showCloudBadge || doc.isLocked) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1054,7 +1056,7 @@ private fun PdfGridCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CloudDone,
-                                    contentDescription = strings.cloudSynced,
+                                    contentDescription = strings.driveBadge,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier
                                         .padding(horizontal = 6.dp, vertical = 4.dp)

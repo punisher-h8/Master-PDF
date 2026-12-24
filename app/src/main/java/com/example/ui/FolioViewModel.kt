@@ -6,7 +6,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.cloud.CloudBookmark
-import com.example.cloud.CloudFileStorage
 import com.example.cloud.CloudPdfProject
 import com.example.cloud.CloudSyncRepository
 import com.example.data.AiProvider
@@ -49,6 +48,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -89,8 +89,6 @@ class FolioViewModel(
 
     val isSignedIn: Boolean
         get() = !currentUserId.isNullOrBlank()
-
-    private val cloudFileStorage = CloudFileStorage()
 
     private val _searchQuery = MutableStateFlow("")
     private val _activeFilter = MutableStateFlow(LibraryFilter.ALL)
@@ -134,6 +132,10 @@ class FolioViewModel(
                 }
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), CloudUiState.Loading)
         }
+
+    /** The cloud projects, once they are known. */
+    val cloudProjects: Flow<List<CloudPdfProject>> =
+        cloudProjectsState.filterIsInstance<CloudUiState.Success<List<CloudPdfProject>>>().map { it.data }
 
     val cloudBookmarksState: StateFlow<CloudUiState<List<CloudBookmark>>> =
         if (currentUserId.isNullOrBlank()) {
@@ -650,11 +652,7 @@ class FolioViewModel(
             if (doc.cloudProjectId != cloudId) {
                 repository.linkCloudProjectId(doc.id, cloudId)
             }
-            // Back up the real PDF binary via a background WorkManager job instead of
-            // uploading it inline: metadata sync above already succeeded, and a transient
-            // failure here (e.g. offline right now) should still be retried until it
-            // actually completes, not just logged and forgotten.
-            repository.enqueueCloudBinaryUpload(doc.id, uid, cloudId)
+            repository.linkDriveBackup(uid, cloudId, doc.id)
         }
     }
 
@@ -920,29 +918,12 @@ class FolioViewModel(
         }
     }
 
-    fun openOrRestoreCloudProject(project: CloudPdfProject, onReady: (Long) -> Unit) {
-        val uid = currentUserId?.takeIf { it.isNotBlank() }
-        if (uid == null) {
-            _snackbarMessage.value = tr("Sign in to restore this cloud project.", "سجّل الدخول لاستعادة هذا المشروع من السحابة.")
-            return
-        }
-        viewModelScope.launch {
-            _isBusy.value = true
-            val result = repository.restoreFromCloudProject(uid, project)
-            _isBusy.value = false
-            result.onSuccess { doc ->
-                onReady(doc.id)
-            }.onFailure { err ->
-                _snackbarMessage.value = err.message ?: tr("Unable to restore cloud project.", "تعذّرت استعادة المشروع من السحابة.")
-            }
-        }
-    }
-
     fun deleteCloudProject(projectId: String) {
         viewModelScope.launch {
             val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return@launch
+            // First: the rest waits for the connection.
+            repository.queueDriveDeletion(uid, projectId)
             cloudRepository.deleteProject(uid, projectId)
-            cloudFileStorage.deleteProjectFile(uid, projectId)
             repository.getDocumentByCloudId(projectId)?.let { local ->
                 repository.deleteDocument(local)
             }
@@ -1001,11 +982,11 @@ class FolioViewModel(
 
     fun deleteDocument(doc: PdfDocumentEntity) {
         viewModelScope.launch {
+            val uid = currentUserId?.takeIf { it.isNotBlank() }
+            // First, so that a crash cannot leave the Drive file behind.
+            if (uid != null) doc.cloudProjectId?.let { repository.queueDriveDeletion(uid, it) }
             repository.deleteDocument(doc)
-            val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return@launch
-            doc.cloudProjectId?.let { cid ->
-                cloudRepository.deleteProject(uid, cid)
-            }
+            if (uid != null) doc.cloudProjectId?.let { cloudRepository.deleteProject(uid, it) }
         }
     }
 

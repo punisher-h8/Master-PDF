@@ -317,6 +317,17 @@ class DriveBackupEngineTest {
     }
 
     @Test
+    fun signingOutDuringAnUpload_isNoProblemOfTheBackup() = runBlocking {
+        addDocument("p1")
+        drive.beforeUpload = {
+            account = null
+            throw DriveSignedOutException()
+        }
+        assertEquals(PassResult.DONE, engine.runOnce())
+        assertNull(problem())
+    }
+
+    @Test
     fun switchingOffDuringAPass_endsIt() = runBlocking {
         addDocument("p1")
         addDocument("p2")

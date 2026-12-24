@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -105,6 +106,9 @@ import com.example.ui.components.editorialAmbientBackground
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LocalAppStrings
 import com.example.printing.printPdfDocument
+import com.example.drive.DriveAccount
+import com.example.drive.DriveBackupScheduler
+import com.example.drive.UploadSessions
 import com.example.sync.PcSyncScheduler
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.AuthScreen
@@ -121,7 +125,10 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.MergePdfScreen
 import com.example.ui.screens.NUpPdfScreen
 import com.example.ui.screens.PageEditorScreen
+import com.example.ui.screens.DriveBackupSection
+import com.example.ui.screens.DriveConsentHost
 import com.example.ui.screens.PcLinkScreen
+import com.example.ui.screens.text
 import com.example.ui.screens.PdfCompareScreen
 import com.example.ui.screens.PdfReaderScreen
 import com.example.ui.screens.PdfToImagesScreen
@@ -281,7 +288,22 @@ fun MasterPdfRoot(
     var hasAppliedInitialLock by rememberSaveable { mutableStateOf(false) }
 
     // Once at startup. It does nothing unless a PC is linked.
-    LaunchedEffect(Unit) { PcSyncScheduler.ensurePeriodic(context.applicationContext) }
+    LaunchedEffect(Unit) {
+        PcSyncScheduler.ensurePeriodic(context.applicationContext)
+        DriveBackupScheduler.cancelOldUploads(context.applicationContext)
+    }
+
+    // At the start and whenever the user changes. Only a user who has the backup on gets one.
+    var backupUser by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentUser?.uid) {
+        val uid = currentUser?.uid
+        if (backupUser != null && backupUser != uid) stopDriveBackup(context)
+        backupUser = uid
+        if (uid != null) {
+            DriveBackupScheduler.ensureDaily(context.applicationContext)
+            DriveBackupScheduler.requestSoon(context.applicationContext)
+        }
+    }
 
     LaunchedEffect(lockEnabled) {
         if (!hasAppliedInitialLock) {
@@ -303,6 +325,7 @@ fun MasterPdfRoot(
     }
 
     MasterPdfTheme(settings = appearanceSettings) {
+        DriveConsentHost(DriveBackupWork.shared)
         if (lockEnabled && !isUnlocked) {
             AppLockScreen(onUnlocked = { isUnlocked = true })
         } else {
@@ -333,14 +356,25 @@ fun MasterPdfRoot(
                     factory = StudyToolsViewModelFactory(context.applicationContext)
                 )
 
+                val driveVm: DriveBackupViewModel? = user?.let {
+                    viewModel(
+                        key = "drive_$sessionKey",
+                        factory = DriveBackupViewModel.Factory(
+                            context, DriveAccount(it.uid, it.email.orEmpty()), pdfRepository, vm.cloudProjects
+                        )
+                    )
+                }
+
                 FolioApp(
                     viewModel = vm,
+                    driveViewModel = driveVm,
                     aiViewModel = aiVm,
                     studyViewModel = studyVm,
                     incomingPdfUri = incomingPdfUri,
                     onIncomingUriHandled = onIncomingUriHandled,
                     isBiometricAvailable = isBiometricAvailable,
                     onSignOut = {
+                        stopDriveBackup(context)
                         signOutFromGoogle(
                             credentialManager = credentialManager,
                             scope = scope
@@ -352,9 +386,18 @@ fun MasterPdfRoot(
     }
 }
 
+/** Another user must not get anything of the one who signs out. */
+private fun stopDriveBackup(context: Context) {
+    DriveBackupScheduler.cancelAll(context.applicationContext)
+    DriveBackupWork.shared.stop()
+    UploadSessions.shared.clear()
+}
+
 @Composable
 fun FolioApp(
     viewModel: FolioViewModel,
+    /** Null for guests. */
+    driveViewModel: DriveBackupViewModel?,
     aiViewModel: AiAssistantViewModel,
     studyViewModel: StudyToolsViewModel,
     incomingPdfUri: Uri?,
@@ -410,6 +453,11 @@ fun FolioApp(
     var pendingExportDoc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var draftToEdit by remember { mutableStateOf<CloudPdfProject?>(null) }
     var pendingUnlockDoc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+
+    val driveState = driveViewModel?.state?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(driveState?.message) {
+        driveState?.message?.let { viewModel.showMessage(it.text(strings)) }
+    }
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -682,6 +730,7 @@ fun FolioApp(
                             LibraryScreen(
                                 uiState = libraryState,
                                 isSignedIn = viewModel.isSignedIn,
+                                backedUpDocuments = driveState?.backedUpDocuments.orEmpty(),
                                 bookmarkCount = bookmarks.size,
                                 onOpenBookmarks = {
                                     navController.navigate(FolioRoutes.BOOKMARKS)
@@ -878,6 +927,8 @@ fun FolioApp(
                                 userDisplayName = viewModel.userDisplayName,
                                 userEmail = viewModel.userEmail,
                                 cloudProjectsState = cloudProjectsState,
+                                driveBackup = driveState,
+                                driveBackupSection = { driveViewModel?.let { DriveBackupSection(it) } },
                                 onSelectLanguage = {
                                     soundEngine.trigger(UiSoundType.TOGGLE, view, forcePriority = true)
                                     viewModel.setLanguage(it)
@@ -916,11 +967,7 @@ fun FolioApp(
                                     viewModel.setBiometricLockEnabled(enabled)
                                     soundEngine.trigger(UiSoundType.TOGGLE, view, forcePriority = true)
                                 },
-                                onOpenCloudProject = { project ->
-                                    viewModel.openOrRestoreCloudProject(project) { docId ->
-                                        navController.navigate(FolioRoutes.reader(docId))
-                                    }
-                                },
+                                onOpenCloudProject = { project -> driveViewModel?.openProject(project) },
                                 onEditCloudDraft = { project ->
                                     draftToEdit = project
                                     navController.navigate(FolioRoutes.COMPOSE_PDF)
@@ -1421,6 +1468,12 @@ fun FolioApp(
                         if (PcLinkWork.shared.takeReturn()) {
                             navController.navigate(FolioRoutes.PC_LINK) { launchSingleTop = true }
                         }
+                    }
+
+                    // A document that was restored. It may have become ready behind the app lock.
+                    val driveWork by DriveBackupWork.shared.status.collectAsStateWithLifecycle()
+                    LaunchedEffect(driveWork.openDocument) {
+                        DriveBackupWork.shared.takeOpenDocument()?.let { navController.navigate(FolioRoutes.reader(it)) }
                     }
                 }
             }

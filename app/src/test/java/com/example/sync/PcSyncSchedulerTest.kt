@@ -97,7 +97,7 @@ class PcSyncSchedulerTest {
         initWorkManager()
         val database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
         try {
-            val repository = PdfRepository(context, database.pdfDao(), fakeCloudStorage(context), database.syncDao())
+            val repository = PdfRepository(context, database.pdfDao(), database.syncDao(), database.driveBackupDao())
             val source = File(context.cacheDir, "source.pdf").apply { writeText("%PDF1 x") }
             lateinit var doc: PdfDocumentEntity
             val changes = listOf<Pair<String, suspend () -> Unit>>(

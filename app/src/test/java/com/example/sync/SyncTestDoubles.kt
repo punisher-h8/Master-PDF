@@ -3,7 +3,6 @@ package com.example.sync
 import android.content.ContentProvider
 import android.content.ContentUris
 import android.content.ContentValues
-import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.Bitmap
@@ -13,26 +12,12 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import com.example.cloud.CloudFileStorage
-import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
-import com.google.firebase.storage.FirebaseStorage
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
-
-/** Never contacted. The real default needs a google-services.json. */
-fun fakeCloudStorage(context: Context): CloudFileStorage {
-    val firebase = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(
-        context,
-        FirebaseOptions.Builder().setApplicationId("1:1:android:1").setApiKey("k").setProjectId("p")
-            .setStorageBucket("b").build()
-    )
-    return CloudFileStorage(FirebaseStorage.getInstance(firebase))
-}
 
 /** The PC, in memory. */
 class FakePc : PcSyncApi {

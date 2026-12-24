@@ -321,4 +321,8 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setOldUploadsCancelled() {
         context.masterPdfDataStore.edit { it[Keys.OLD_UPLOADS_CANCELLED] = true }
     }
+
+    internal suspend fun resetOldUploadsCancelled() {
+        context.masterPdfDataStore.edit { it.remove(Keys.OLD_UPLOADS_CANCELLED) }
+    }
 }

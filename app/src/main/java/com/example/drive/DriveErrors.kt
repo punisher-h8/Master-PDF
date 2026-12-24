@@ -12,6 +12,9 @@ class DrivePermissionException(val consent: PendingIntent? = null) : DriveExcept
 /** Drive no longer accepts this token. */
 internal class DriveUnauthorizedException : DriveException("Unauthorized")
 
+/** The user this was for is no longer the one who is signed in. */
+class DriveSignedOutException : DriveException("Signed out")
+
 class DriveFullException : DriveException("Drive is full")
 
 /** Drive is overloaded, or was asked too often. */

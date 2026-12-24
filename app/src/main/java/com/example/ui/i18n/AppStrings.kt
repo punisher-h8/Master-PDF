@@ -24,6 +24,38 @@ sealed interface AppStrings {
     val navProfile: String
 
     // Link to computer
+    // PDF backup to Google Drive
+    val driveBackupSwitch: String
+    val driveBackupHint: String
+    val driveNoBackupYet: String
+    val driveBackingUp: String
+    val driveBackUpNow: String
+    val driveNeedsPermission: String
+    val driveGrantPermission: String
+    val driveFull: String
+    val driveNoWifi: String
+    val driveUnreachable: String
+    val driveSomeFailed: String
+    val driveDeclined: String
+    val driveNeverBackedUp: String
+    val driveRestoreAll: String
+    val driveRestoring: String
+    val driveRestoreNeedsPermission: String
+    val driveConnectionNeeded: String
+    val driveRestoreNeedsWifi: String
+    val driveNoSpace: String
+    val driveDamaged: String
+    val driveSomeNotRestored: String
+    val driveFailed: String
+    val driveBadge: String
+    val cloudInfoSynced: String
+    val cloudInfoOnlyHint: String
+    fun driveBackedUp(done: Int, total: Int): String
+    fun driveLastBackup(time: String): String
+    fun driveWaiting(count: Int): String
+    fun driveTooLarge(count: Int): String
+    fun driveRestored(restored: Int, total: Int): String
+
     val pcLinkTitle: String
     val pcLinkIntro: String
     val pcLinkScan: String
@@ -633,7 +665,7 @@ object EnglishStrings : AppStrings {
     override val cloudSynced = "Synced"
     override val cloudProjectsTitle = "Cloud Synced Projects"
     override val cloudProjectsSubtitle = "Your saved & edited projects linked to your Google account"
-    override val restoreProject = "Rebuild PDF"
+    override val restoreProject = "Open PDF file"
     override val editDraft = "Edit Draft"
     override val syncedProjectsCount = "Synced Projects"
 
@@ -978,6 +1010,37 @@ object EnglishStrings : AppStrings {
     override val toolsBookmarksQuick = "Saved Bookmarks"
 
     // Link to computer
+    override val driveBackupSwitch = "Back up PDF files to Google Drive"
+    override val driveBackupHint = "Files go over Wi-Fi to a private app folder in your own Google Drive. The app can't see your other files there. Switching this off keeps the backups."
+    override val driveNoBackupYet = "No backup yet"
+    override val driveBackingUp = "Backing up…"
+    override val driveBackUpNow = "Back up now"
+    override val driveNeedsPermission = "Google Drive needs your permission before files can be backed up."
+    override val driveGrantPermission = "Give permission"
+    override val driveFull = "Your Google Drive is full. Free up space there, then back up again."
+    override val driveNoWifi = "No Wi-Fi. The waiting files are backed up once you are connected."
+    override val driveUnreachable = "Google Drive can't be reached right now. The app will try again by itself."
+    override val driveSomeFailed = "Some files could not be backed up. Try again with “Back up now”."
+    override val driveDeclined = "Permission wasn't given, so PDF files are not backed up."
+    override val driveNeverBackedUp = "The PDF file of this document was never backed up."
+    override val driveRestoreAll = "Restore all PDFs"
+    override val driveRestoring = "Restoring…"
+    override val driveRestoreNeedsPermission = "Restoring needs your permission to use the app's folder in Google Drive."
+    override val driveConnectionNeeded = "Google Drive can't be reached. Check the internet connection and try again."
+    override val driveRestoreNeedsWifi = "Connect to Wi-Fi to restore all files."
+    override val driveNoSpace = "There isn't enough space on this phone."
+    override val driveDamaged = "The backup of this file is damaged and was not restored."
+    override val driveSomeNotRestored = "Some files could not be restored. Try again later."
+    override val driveFailed = "Google Drive didn't accept the request. Try again later."
+    override val driveBadge = "Backed up to Google Drive"
+    override val cloudInfoSynced = "Info synced"
+    override val cloudInfoOnlyHint = "Only settings and document details are synced. PDF files are not backed up while the Google Drive backup is off."
+    override fun driveBackedUp(done: Int, total: Int) = "Backed up $done of $total"
+    override fun driveLastBackup(time: String) = "Last backup: $time"
+    override fun driveWaiting(count: Int) = "Waiting for backup: $count"
+    override fun driveTooLarge(count: Int) = "Too large to back up (over 500 MB): $count"
+    override fun driveRestored(restored: Int, total: Int) = "Restored $restored of $total"
+
     override val pcLinkTitle = "Link to computer"
     override val pcLinkIntro = "Sync your PDFs and scans with your computer over the same Wi-Fi. Install Master PDF Sync on the computer, then scan its code."
     override val pcLinkScan = "Scan the computer's code"
@@ -1033,7 +1096,7 @@ object ArabicStrings : AppStrings {
     override val cloudSynced = "متزامن"
     override val cloudProjectsTitle = "المشاريع المحفوظة في حسابك"
     override val cloudProjectsSubtitle = "جميع المشاريع المعدّلة والمحفوظة المرتبطة بحساب Google الخاص بك"
-    override val restoreProject = "إعادة بناء PDF"
+    override val restoreProject = "فتح ملف PDF"
     override val editDraft = "تعديل المسودة"
     override val syncedProjectsCount = "مشاريع متزامنة"
 
@@ -1378,6 +1441,37 @@ object ArabicStrings : AppStrings {
     override val toolsBookmarksQuick = "الإشارات المرجعية"
 
     // Link to computer
+    override val driveBackupSwitch = "نسخ ملفات PDF احتياطيًا إلى Google Drive"
+    override val driveBackupHint = "تُرسل الملفات عبر Wi-Fi إلى مجلد خاص بالتطبيق في حسابك على Google Drive. لا يرى التطبيق ملفاتك الأخرى هناك. إيقاف هذا الخيار لا يحذف النسخ الموجودة."
+    override val driveNoBackupYet = "لا توجد نسخة احتياطية بعد"
+    override val driveBackingUp = "جارٍ النسخ الاحتياطي…"
+    override val driveBackUpNow = "نسخ احتياطي الآن"
+    override val driveNeedsPermission = "يحتاج Google Drive إلى إذنك قبل نسخ الملفات احتياطيًا."
+    override val driveGrantPermission = "منح الإذن"
+    override val driveFull = "مساحة Google Drive لديك ممتلئة. وفّر مساحة هناك ثم أعد النسخ."
+    override val driveNoWifi = "لا يوجد اتصال Wi-Fi. ستُنسخ الملفات المنتظرة عند الاتصال."
+    override val driveUnreachable = "تعذّر الوصول إلى Google Drive الآن. سيحاول التطبيق مجددًا تلقائيًا."
+    override val driveSomeFailed = "تعذّر نسخ بعض الملفات. حاول مجددًا بالضغط على «نسخ احتياطي الآن»."
+    override val driveDeclined = "لم يُمنح الإذن، لذلك لا تُنسخ ملفات PDF احتياطيًا."
+    override val driveNeverBackedUp = "ملف PDF لهذا المستند لم يُحفظ في النسخة الاحتياطية."
+    override val driveRestoreAll = "استعادة كل الملفات"
+    override val driveRestoring = "جارٍ الاستعادة…"
+    override val driveRestoreNeedsPermission = "تحتاج الاستعادة إلى إذنك لاستخدام مجلد التطبيق في Google Drive."
+    override val driveConnectionNeeded = "تعذّر الوصول إلى Google Drive. تحقق من الإنترنت وحاول مجددًا."
+    override val driveRestoreNeedsWifi = "اتصل بشبكة Wi-Fi لاستعادة كل الملفات."
+    override val driveNoSpace = "لا توجد مساحة كافية على هذا الهاتف."
+    override val driveDamaged = "النسخة الاحتياطية لهذا الملف تالفة ولم تُستعد."
+    override val driveSomeNotRestored = "تعذّرت استعادة بعض الملفات. حاول لاحقًا."
+    override val driveFailed = "لم يقبل Google Drive الطلب. حاول لاحقًا."
+    override val driveBadge = "محفوظ في Google Drive"
+    override val cloudInfoSynced = "البيانات متزامنة"
+    override val cloudInfoOnlyHint = "تتم مزامنة الإعدادات وبيانات المستندات فقط. لا تُنسخ ملفات PDF احتياطيًا ما دام النسخ إلى Google Drive متوقفًا."
+    override fun driveBackedUp(done: Int, total: Int) = "نُسخ $done من $total"
+    override fun driveLastBackup(time: String) = "آخر نسخ احتياطي: $time"
+    override fun driveWaiting(count: Int) = "بانتظار النسخ: $count"
+    override fun driveTooLarge(count: Int) = "أكبر من أن تُنسخ (أكثر من 500 ميغابايت): $count"
+    override fun driveRestored(restored: Int, total: Int) = "استُعيد $restored من $total"
+
     override val pcLinkTitle = "ربط بالكمبيوتر"
     override val pcLinkIntro = "زامن ملفات PDF والمسح الضوئي مع الكمبيوتر عبر نفس شبكة Wi-Fi. ثبّت برنامج Master PDF Sync على الكمبيوتر، ثم امسح الرمز الذي يعرضه."
     override val pcLinkScan = "امسح رمز الكمبيوتر"

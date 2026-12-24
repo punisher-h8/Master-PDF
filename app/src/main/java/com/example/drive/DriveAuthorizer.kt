@@ -57,6 +57,23 @@ class GoogleDriveAuthorizer(context: Context) : DriveAuthorizer {
     }
 }
 
+/** Refuses to act for anyone but the signed-in user, whoever still asks after a sign-out. */
+class SignedInAuthorizer(
+    private val google: DriveAuthorizer,
+    private val currentAccount: () -> DriveAccount?
+) : DriveAuthorizer {
+    override suspend fun token(account: DriveAccount): String {
+        if (currentAccount()?.uid != account.uid) throw DriveSignedOutException()
+        return google.token(account)
+    }
+
+    override suspend fun clear(token: String) = google.clear(token)
+}
+
+/** The one the app uses. */
+fun driveAuthorizer(context: Context): DriveAuthorizer =
+    SignedInAuthorizer(GoogleDriveAuthorizer(context), DriveSession::current)
+
 internal fun authorizationFailure(statusCode: Int): IOException = when (statusCode) {
     CommonStatusCodes.NETWORK_ERROR, CommonStatusCodes.TIMEOUT, CommonStatusCodes.INTERRUPTED ->
         IOException("Google Play services has no connection")

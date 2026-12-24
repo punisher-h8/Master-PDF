@@ -26,7 +26,6 @@ import com.example.sync.TestHttpsServer
 import com.example.sync.UploadResult
 import com.example.sync.addNetwork
 import com.example.sync.addWifiNetwork
-import com.example.sync.fakeCloudStorage
 import com.example.sync.reply
 import com.google.mlkit.common.MlKitException
 import kotlinx.coroutines.CompletableDeferred
@@ -86,7 +85,7 @@ class PcLinkViewModelTest {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
         val dao = database.pdfDao()
-        val repository = PdfRepository(context, dao, fakeCloudStorage(context), syncDao)
+        val repository = PdfRepository(context, dao, syncDao, database.driveBackupDao())
         engine = PcSyncEngine(
             context, repository, dao, syncDao, prefs,
             clientFactory = { _, _ -> pc },

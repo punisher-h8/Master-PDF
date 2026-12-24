@@ -35,7 +35,7 @@ class SyncedDocumentFilesTest {
     @Before
     fun setUp() {
         database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
-        repository = PdfRepository(context, dao, fakeCloudStorage(context), database.syncDao())
+        repository = PdfRepository(context, dao, database.syncDao(), database.driveBackupDao())
     }
 
     @After

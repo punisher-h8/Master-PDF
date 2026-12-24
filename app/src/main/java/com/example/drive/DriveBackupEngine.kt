@@ -74,6 +74,8 @@ class DriveBackupEngine internal constructor(
                     throw e
                 } catch (e: PassEndedException) {
                     return@withLock PassResult.DONE
+                } catch (e: DriveSignedOutException) {
+                    return@withLock PassResult.DONE
                 } catch (e: IOException) {
                     ensureActive()
                     Log.w(TAG, "Pass ended: ${e.javaClass.simpleName}")
@@ -139,7 +141,7 @@ class DriveBackupEngine internal constructor(
             try {
                 if (!backUp(account, projectId, client, inDrive[driveFileName(projectId)].orEmpty())) failed = true
             } catch (e: DriveException) {
-                if (e.driveProblem() != DriveProblem.FAILED) throw e
+                if (e is DriveSignedOutException || e.driveProblem() != DriveProblem.FAILED) throw e
                 Log.w(TAG, "Document not backed up: ${e.javaClass.simpleName}")
                 failed = true
             }
@@ -210,7 +212,7 @@ class DriveBackupEngine internal constructor(
                 }
             }
         } catch (e: DriveException) {
-            if (e.driveProblem() == DriveProblem.FAILED) backoff.failed(key, fingerprint)
+            if (e !is DriveSignedOutException && e.driveProblem() == DriveProblem.FAILED) backoff.failed(key, fingerprint)
             throw e
         }
         backoff.succeeded(key)
@@ -235,7 +237,7 @@ class DriveBackupEngine internal constructor(
         fun create(context: Context): DriveBackupEngine {
             val app = context.applicationContext
             val database = FolioDatabase.getInstance(app)
-            val authorizer = GoogleDriveAuthorizer(app)
+            val authorizer = driveAuthorizer(app)
             return DriveBackupEngine(
                 database.pdfDao(), database.driveBackupDao(), AppPreferencesRepository(app),
                 clientFor = { DriveClient(it, authorizer) },

@@ -21,6 +21,10 @@ interface PdfDao {
     @Query("SELECT * FROM pdf_documents WHERE cloudProjectId = :cloudProjectId LIMIT 1")
     suspend fun getDocumentByCloudId(cloudProjectId: String): PdfDocumentEntity?
 
+    /** All of them: rewriting a draft makes a second document of its project. The latest comes first. */
+    @Query("SELECT * FROM pdf_documents WHERE cloudProjectId = :cloudProjectId ORDER BY id DESC")
+    suspend fun getDocumentsByCloudId(cloudProjectId: String): List<PdfDocumentEntity>
+
     @Query("SELECT * FROM pdf_documents WHERE uriString = :uriString LIMIT 1")
     suspend fun getDocumentByUri(uriString: String): PdfDocumentEntity?
 

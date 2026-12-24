@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -82,6 +81,7 @@ import com.example.data.AppStylePalette
 import com.example.data.AppearanceSettings
 import com.example.data.ThemeMode
 import com.example.ui.CloudUiState
+import com.example.ui.DriveBackupUiState
 import com.example.ui.components.DeveloperSignatureCard
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.paletteAccentColor
@@ -94,6 +94,9 @@ fun SettingsAndCloudScreen(
     userDisplayName: String?,
     userEmail: String?,
     cloudProjectsState: CloudUiState<List<CloudPdfProject>>,
+    /** Null without a signed-in user. */
+    driveBackup: DriveBackupUiState?,
+    driveBackupSection: @Composable () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectStylePalette: (AppStylePalette) -> Unit,
@@ -205,28 +208,14 @@ fun SettingsAndCloudScreen(
                                 }
                             }
 
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CloudDone,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = strings.cloudSynced,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
+                            SyncStatusChip(filesBackedUp = driveBackup?.everythingBackedUp == true)
+                        }
+                        if (driveBackup != null && !driveBackup.loading && !driveBackup.enabled) {
+                            Text(
+                                text = strings.cloudInfoOnlyHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         OutlinedButton(
@@ -365,6 +354,11 @@ fun SettingsAndCloudScreen(
                     }
                 }
             }
+        }
+
+        // PDF backup to the user's own Google Drive
+        if (driveBackup != null) {
+            item { driveBackupSection() }
         }
 
         // Sync with a computer on the same Wi-Fi
