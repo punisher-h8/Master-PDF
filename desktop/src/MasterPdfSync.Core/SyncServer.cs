@@ -25,12 +25,16 @@ public partial class SyncServer
     private const string ApiVersion = "1.1.0";
     private const long MaxPairBytes = 16 * 1024;
     private const int MaxDeviceNameLength = 64;
+    private const int MaxItemKeyLength = 200;
+    private const int MaxConnections = 64;
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(3);
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, throwOnInvalidBytes: true);
 
     private readonly SyncServices _services;
     private readonly CertificateStore _certificates;
     private readonly IPAddress _address;
+    private readonly SemaphoreSlim _gate = new(1, 1); // Starting and stopping take turns.
     private WebApplication? _app;
 
     public SyncServer(SyncServices services, CertificateStore certificates)
@@ -48,6 +52,20 @@ public partial class SyncServer
     /// <summary>Starts on the first port from 53317 to 53327 that can be bound, and returns it.</summary>
     public async Task<int> StartAsync(CancellationToken ct)
     {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await BindAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // The caller holds the gate.
+    private async Task<int> BindAsync(CancellationToken ct)
+    {
         if (_app is not null) throw new InvalidOperationException("The server is already running.");
         var certificate = _certificates.LoadOrCreate();
         for (var port = FirstPort; ; port++)
@@ -55,24 +73,40 @@ public partial class SyncServer
             var app = Build(port, certificate);
             try
             {
-                await app.StartAsync(ct);
+                await app.StartAsync(ct).ConfigureAwait(false);
                 _app = app;
                 return port;
             }
             catch (Exception e)
             {
-                await app.DisposeAsync();
+                await app.DisposeAsync().ConfigureAwait(false);
                 if (port == LastPort || e is not (IOException or SocketException)) throw;
             }
         }
     }
 
+    /// <summary>Stops the server, cutting off requests still running after a few seconds.</summary>
     public async Task StopAsync()
     {
-        if (_app is not { } app) return;
-        _app = null;
-        await app.StopAsync();
-        await app.DisposeAsync();
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_app is not { } app) return;
+            _app = null;
+            try
+            {
+                using var timeout = new CancellationTokenSource(StopTimeout);
+                await app.StopAsync(timeout.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                await app.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public static void MapEndpoints(WebApplication app, SyncServices s)
@@ -119,7 +153,11 @@ public partial class SyncServer
         // The empty builder adds no logging and reads no configuration that could open other endpoints.
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.WebHost.UseKestrelCore()
-            .ConfigureKestrel(kestrel => kestrel.Listen(_address, port, listen => listen.UseHttps(certificate)));
+            .ConfigureKestrel(kestrel =>
+            {
+                kestrel.Limits.MaxConcurrentConnections = MaxConnections;
+                kestrel.Listen(_address, port, listen => listen.UseHttps(certificate));
+            });
         builder.Services.AddRoutingCore();
         var app = builder.Build();
         MapEndpoints(app, _services);
@@ -132,13 +170,13 @@ public partial class SyncServer
         IResult result;
         try
         {
-            result = await handler(context);
+            result = await handler(context).ConfigureAwait(false);
         }
         catch (BadHttpRequestException e)
         {
             result = Results.StatusCode(e.StatusCode);
         }
-        await result.ExecuteAsync(context);
+        await result.ExecuteAsync(context).ConfigureAwait(false);
     };
 
     private static RequestDelegate Authorized(SyncServices s,
@@ -163,7 +201,7 @@ public partial class SyncServer
         try
         {
             request = await JsonSerializer.DeserializeAsync<PairRequest>(context.Request.Body,
-                JsonSerializerOptions.Web, context.RequestAborted);
+                JsonSerializerOptions.Web, context.RequestAborted).ConfigureAwait(false);
         }
         catch (JsonException)
         {
@@ -201,12 +239,14 @@ public partial class SyncServer
         };
         var title = DecodeTitle(request.Headers["X-Title"].ToString());
         var sha = request.Headers["X-Sha256"].ToString();
-        if (kind is null || title is null || sha.Length != 64 || !sha.All(char.IsAsciiHexDigit))
+        var itemKey = (string)request.RouteValues["itemKey"]!;
+        if (kind is null || itemKey.Length > MaxItemKeyLength || title is null || sha.Length != 64
+            || !sha.All(char.IsAsciiHexDigit))
             return Results.BadRequest();
 
         LimitBody(context, FileStore.MaxBytes);
-        var result = await files.ReceiveAsync(device.DeviceId, kind.Value, (string)request.RouteValues["itemKey"]!,
-            title, sha, request.Body, request.ContentLength, context.RequestAborted);
+        var result = await files.ReceiveAsync(device.DeviceId, kind.Value, itemKey, title, sha, request.Body,
+            request.ContentLength, context.RequestAborted).ConfigureAwait(false);
         return result switch
         {
             ReceiveResult.Saved => Results.Json(new { result = "saved" }),

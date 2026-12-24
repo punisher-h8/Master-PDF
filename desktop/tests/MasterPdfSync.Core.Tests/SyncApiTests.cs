@@ -248,6 +248,18 @@ public sealed class SyncApiTests : IAsyncLifetime
         Assert.False(Directory.Exists(_temp.Paths.FilesDir));
     }
 
+    [Theory]
+    [InlineData(200, HttpStatusCode.OK)]
+    [InlineData(201, HttpStatusCode.BadRequest)]
+    public async Task Put_ItemKeyLength_IsLimited(int length, HttpStatusCode expected)
+    {
+        await SignIn();
+
+        var response = await _client.SendAsync(Put("/v1/files/pdf/" + new string('k', length)));
+
+        Assert.Equal(expected, response.StatusCode);
+    }
+
     [Fact]
     public async Task Put_TargetLocked_409()
     {

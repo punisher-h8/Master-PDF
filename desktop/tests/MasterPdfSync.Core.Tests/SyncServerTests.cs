@@ -145,6 +145,88 @@ public sealed class SyncServerTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/v1/status")).StatusCode);
     }
 
+    [Fact]
+    public async Task PcFile_IsListedAndDownloaded()
+    {
+        await SignIn();
+        var bytes = RandomNumberGenerator.GetBytes(200_000);
+        Directory.CreateDirectory(_temp.Paths.FilesDir);
+        File.WriteAllBytes(Path.Combine(_temp.Paths.FilesDir, "from pc.pdf"), bytes);
+
+        var listed = Assert.Single((await _client.GetFromJsonAsync<JsonElement>("/v1/files?origin=pc")).EnumerateArray());
+        var downloaded = await _client.GetByteArrayAsync($"/v1/files/{listed.GetProperty("fileId").GetString()}/content");
+
+        Assert.Equal("from pc.pdf", listed.GetProperty("name").GetString());
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), listed.GetProperty("sha256").GetString());
+        Assert.Equal(bytes, downloaded);
+    }
+
+    [Fact]
+    public async Task StartAndStop_FromManyThreadsAtOnce_RunOneServer()
+    {
+        const int Callers = 8;
+        await _server.StopAsync();
+        using var barrier = new Barrier(Callers);
+        Task[] AtOnce(Func<Task> call) => Enumerable.Range(0, Callers).Select(_ => Task.Factory.StartNew(() =>
+        {
+            barrier.SignalAndWait();
+            return call();
+        }, TaskCreationOptions.LongRunning).Unwrap()).ToArray();
+        var ports = new System.Collections.Concurrent.ConcurrentBag<int>();
+
+        var starts = AtOnce(async () => ports.Add(await _server.StartAsync(CancellationToken.None)));
+        await Task.WhenAll(starts).ContinueWith(_ => { });
+
+        var port = Assert.Single(ports);
+        Assert.All(starts.Where(t => t.IsFaulted), t => Assert.IsType<InvalidOperationException>(t.Exception!.InnerException));
+        await Task.WhenAll(AtOnce(_server.StopAsync));
+        using var client = Client(port);
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync("/v1/status"));
+    }
+
+    [Fact]
+    public async Task Stop_DuringAStalledUpload_ReturnsQuicklyAndLeavesNothing()
+    {
+        await SignIn();
+        var stopped = new TaskCompletionSource();
+        var request = Put(new StalledContent(stopped.Task), new string('0', 64));
+        var upload = _client.SendAsync(request);
+        while (!Directory.Exists(_temp.Paths.FilesDir) || Directory.GetFiles(_temp.Paths.FilesDir).Length == 0)
+            await Task.Delay(20);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        await _server.StopAsync();
+        stopped.SetResult();
+
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAnyAsync<Exception>(() => upload);
+        // The request handler may still be unwinding when the server has stopped.
+        for (var i = 0; i < 100 && Directory.GetFiles(_temp.Paths.FilesDir).Length > 0; i++) await Task.Delay(20);
+        Assert.Empty(Directory.GetFiles(_temp.Paths.FilesDir));
+    }
+
+    // Sends a little and then nothing until released, by when the connection should be gone.
+    private sealed class StalledContent(Task release) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context,
+            CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync(new byte[1000], cancellationToken);
+            await stream.FlushAsync(cancellationToken);
+            await release.WaitAsync(cancellationToken);
+            throw new IOException("The rest of the body never comes.");
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 100_000;
+            return true;
+        }
+    }
+
     [Theory]
     [InlineData("10.1.2.3", true)]
     [InlineData("172.16.0.1", true)]
