@@ -64,7 +64,7 @@ class PcSyncEngine internal constructor(
         passes.withLock {
             content.clearCache()
             repository.deleteStagingFiles()
-            val link = prefs.pcLinkFlow.first()?.takeIf { it.enabled }
+            val link = prefs.pcLinkFlow.first()?.takeIf { it.isActive }
                 ?: return@withLock outcome(Progress(), reachable = false)
             val planned = markPending()
             val endpoint = findEndpoint(app, link) ?: return@withLock outcome(Progress(), reachable = false)
@@ -73,24 +73,22 @@ class PcSyncEngine internal constructor(
             val progress = Progress()
             val stop = upload(client, link, planned, progress) ?: pull(client, link, progress)
             // The token only stops working when the PC removed this phone; the owner has to link again.
-            if (stop == Stop.UNAUTHORIZED) prefs.setPcSyncEnabled(false)
+            if (stop == Stop.UNAUTHORIZED) prefs.setPcRevoked(link.deviceToken)
             outcome(progress, reachable = stop != Stop.UNREACHABLE, unauthorized = stop == Stop.UNAUTHORIZED)
         }
     }
 
     /**
-     * Pairs with the PC of a scanned QR code. What is on the phone by then counts as already there and
-     * is not sent. The PC's files are not marked: those are wanted.
+     * Pairs with the PC of a scanned QR code. Each time, what is on the phone by then counts as already
+     * there and is not sent. The PC's files are not marked: those are wanted. A failure changes nothing.
      */
     suspend fun pairWith(payload: PairingPayload, deviceName: String): Boolean = withContext(Dispatchers.IO) {
         passes.withLock {
             val link = pair(payload, deviceName) ?: return@withContext false
-            // Without a link, rows of an unlinking that was cut short mean nothing any more.
-            if (prefs.pcLinkFlow.first() == null) syncDao.forgetPhoneItems()
             val registry = syncDao.all()
-            val known = registry.map { it.kind to it.localKey }.toSet()
-            val unknown = content.items(registry).filter { (it.kind to it.localKey) !in known }
-            SyncPlanner.baseline(unknown).forEach { syncDao.upsert(it) }
+            val fromPc = registry.filter { it.state == "FROM_PC" }.map { it.localKey }.toSet()
+            val existing = content.items(registry).filter { it.kind != "PDF" || it.localKey !in fromPc }
+            syncDao.replacePhoneItems(SyncPlanner.baseline(existing))
             // Last: with a link but no baseline, a crash here would send the whole library.
             prefs.setPcLink(link)
         }
@@ -303,7 +301,7 @@ class PcSyncEngine internal constructor(
 
     private suspend fun isCurrent(link: PcLink): Boolean {
         val now = prefs.pcLinkFlow.first()
-        return now != null && now.enabled && now.deviceToken == link.deviceToken
+        return now != null && now.isActive && now.deviceToken == link.deviceToken
     }
 
     /** After a failed request: null if the PC is fine and only that request failed. */

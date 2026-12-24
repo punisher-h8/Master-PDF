@@ -72,7 +72,7 @@ object PcSyncScheduler {
 
     private suspend fun ifLinked(context: Context, schedule: suspend (WorkManager) -> Unit) = guarded {
         val link = AppPreferencesRepository(context).pcLinkFlow.first()
-        if (link?.enabled == true) schedule(WorkManager.getInstance(context))
+        if (link?.isActive == true) schedule(WorkManager.getInstance(context))
     }
 
     // WorkManager throws when it is not initialized. A sync that is not scheduled is not worth a crash.

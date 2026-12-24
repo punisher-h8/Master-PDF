@@ -237,16 +237,26 @@ class PcSyncEngineContentTest {
     }
 
     @Test
-    fun revokedToken_seenAsBrokenUpload_turnsSyncOff() = runBlocking {
+    fun revokedToken_seenAsBrokenUpload_stopsSyncUntilPairedAgain() = runBlocking {
         addDocument("A")
         addDocument("B")
         pc.answer = { pc.status = PcStatus.UNAUTHORIZED; throw IOException("broken pipe") }
         assertEquals(SyncOutcome(0, 0, 2, reachable = true, unauthorized = true), engine.runOnce())
         assertEquals(1, pc.uploads.size)
-        assertFalse(prefs.pcLinkFlow.first()!!.enabled)
-        // Off: the next pass does not even look for the PC.
+        // Not the user's doing, so their switch stays as it was.
+        assertEquals(link.copy(revoked = true), prefs.pcLinkFlow.first())
+        // The next pass does not even look for the PC, also after the user has turned sync off and on.
+        pc.status = PcStatus.OK
+        assertFalse(engine.runOnce().reachable)
+        prefs.setPcSyncEnabled(false)
+        prefs.setPcSyncEnabled(true)
         assertFalse(engine.runOnce().reachable)
         assertEquals(1, pc.uploads.size)
+
+        // An answer to an old token does not concern a new one.
+        prefs.setPcLink(link.copy(deviceToken = "newer"))
+        prefs.setPcRevoked("token")
+        assertFalse(prefs.pcLinkFlow.first()!!.revoked)
     }
 
     @Test
@@ -436,6 +446,44 @@ class PcSyncEngineContentTest {
         engine.queueAllExisting()
         engine.runOnce()
         assertEquals(listOf("New", "Old 1", "Old 2", "New"), pc.uploads.map { it.title })
+    }
+
+    @Test
+    fun everyPairing_startsFromWhatIsThere_andAFailedOneChangesNothing() = runBlocking {
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).clearAllNetworks()
+        pc.put("f1", "Book.pdf", "%PDF1 book")
+        val sent = addDocument("Sent")
+        engine.runOnce()
+        pc.status = PcStatus.UNAUTHORIZED
+        addDocument("Waiting")
+        val image = gallery.add("scan.jpg", "x")
+        syncDao.edit("IMAGE", image.toString())
+        pc.answer = { UploadResult.UNAUTHORIZED }
+        assertTrue(engine.runOnce().unauthorized)
+        repository.renameDocument(sent.id, "Sent, renamed")
+        addDocument("While revoked")
+        val before = syncDao.all()
+
+        TestHttpsServer().use { server ->
+            val payload = PairingPayload("Desk", listOf("127.0.0.1"), server.port, server.fingerprint, "code")
+            server.handler = { exchange, _ -> exchange.reply(403) }
+            assertFalse(engine.pairWith(payload, "Phone"))
+            assertEquals(before, syncDao.all())
+            assertEquals(link.copy(revoked = true), prefs.pcLinkFlow.first())
+
+            server.handler = { exchange, _ -> exchange.reply(200, """{"deviceId":"d","token":"new","pcName":"Desk"}""") }
+            assertTrue(engine.pairWith(payload, "Phone"))
+        }
+        assertTrue(prefs.pcLinkFlow.first()!!.isActive)
+        val states = syncDao.all().groupBy { it.state }.mapValues { (_, rows) -> rows.size }
+        assertEquals(mapOf("BASELINE" to 4, "FROM_PC" to 1, "SYNCED" to 1), states)
+        assertEquals("book of the PC", 1, syncDao.all().count { it.kind == "PC_PDF" })
+
+        pc.status = PcStatus.OK
+        pc.answer = { UploadResult.SAVED }
+        pc.uploads.clear()
+        assertEquals(SyncOutcome(0, 0, 0, reachable = true, unauthorized = false), engine.runOnce())
+        assertTrue(pc.uploads.isEmpty())
     }
 
     // Images

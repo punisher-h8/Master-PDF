@@ -55,6 +55,13 @@ interface SyncDao {
     @Query("DELETE FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state != 'FROM_PC'")
     suspend fun forgetPhoneItems()
 
+    /** Starts over with [baseline] for the phone's side, all at once: half of it would send the other half. */
+    @Transaction
+    suspend fun replacePhoneItems(baseline: List<SyncItemEntity>) {
+        forgetPhoneItems()
+        baseline.forEach { upsert(it) }
+    }
+
     @Query("SELECT COUNT(*) FROM sync_items WHERE kind IN ('PDF', 'IMAGE') AND state = 'PENDING'")
     suspend fun pendingCount(): Int
 

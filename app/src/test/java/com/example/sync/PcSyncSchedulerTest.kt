@@ -61,7 +61,7 @@ class PcSyncSchedulerTest {
     @Test
     fun requests_followTheLink_andNeverTouchARun() = runBlocking {
         if (!WorkManager.isInitialized()) WorkManager.initialize(context, Configuration.Builder().build())
-        for (off in listOf(null, link.copy(enabled = false))) {
+        for (off in listOf(null, link.copy(enabled = false), link.copy(revoked = true))) {
             prefs.setPcLink(off)
             PcSyncScheduler.requestSoon(context)
             PcSyncScheduler.ensurePeriodic(context)

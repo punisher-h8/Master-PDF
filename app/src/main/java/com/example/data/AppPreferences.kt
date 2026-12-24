@@ -70,12 +70,18 @@ data class PcLink(
     val port: Int,
     val qrHosts: List<String>,
     val lastHost: String?,
+    /** The user's own switch. */
     val enabled: Boolean,
-    val pairedAt: Long
+    val pairedAt: Long,
+    /** The PC no longer accepts the token. Only pairing again helps, whatever [enabled] says. */
+    val revoked: Boolean = false
 ) {
+    /** Whether to sync at all. */
+    val isActive: Boolean get() = enabled && !revoked
+
     // The token must not end up in a log or a crash report.
     override fun toString() =
-        "PcLink(pcName=$pcName, port=$port, qrHosts=$qrHosts, lastHost=$lastHost, enabled=$enabled, token=<redacted>)"
+        "PcLink(pcName=$pcName, port=$port, qrHosts=$qrHosts, lastHost=$lastHost, enabled=$enabled, revoked=$revoked, token=<redacted>)"
 }
 
 class AppPreferencesRepository(private val context: Context) {
@@ -100,6 +106,7 @@ class AppPreferencesRepository(private val context: Context) {
         val PC_LAST_HOST = stringPreferencesKey("pc_link_last_host")
         val PC_ENABLED = booleanPreferencesKey("pc_link_enabled")
         val PC_PAIRED_AT = longPreferencesKey("pc_link_paired_at")
+        val PC_REVOKED = booleanPreferencesKey("pc_link_revoked")
     }
 
     val settingsFlow: Flow<AppearanceSettings> = context.masterPdfDataStore.data.map { prefs ->
@@ -191,7 +198,8 @@ class AppPreferencesRepository(private val context: Context) {
             qrHosts = List(hosts.length()) { hosts.getString(it) },
             lastHost = prefs[Keys.PC_LAST_HOST],
             enabled = prefs[Keys.PC_ENABLED] ?: false,
-            pairedAt = prefs[Keys.PC_PAIRED_AT] ?: 0L
+            pairedAt = prefs[Keys.PC_PAIRED_AT] ?: 0L,
+            revoked = prefs[Keys.PC_REVOKED] ?: false
         )
     }.distinctUntilChanged()
 
@@ -207,6 +215,7 @@ class AppPreferencesRepository(private val context: Context) {
                 prefs.remove(Keys.PC_LAST_HOST)
                 prefs.remove(Keys.PC_ENABLED)
                 prefs.remove(Keys.PC_PAIRED_AT)
+                prefs.remove(Keys.PC_REVOKED)
             } else {
                 prefs[Keys.PC_NAME] = link.pcName
                 prefs[Keys.PC_FINGERPRINT] = link.fingerprintHex
@@ -216,6 +225,7 @@ class AppPreferencesRepository(private val context: Context) {
                 if (link.lastHost == null) prefs.remove(Keys.PC_LAST_HOST) else prefs[Keys.PC_LAST_HOST] = link.lastHost
                 prefs[Keys.PC_ENABLED] = link.enabled
                 prefs[Keys.PC_PAIRED_AT] = link.pairedAt
+                prefs[Keys.PC_REVOKED] = link.revoked
             }
         }
     }
@@ -231,6 +241,11 @@ class AppPreferencesRepository(private val context: Context) {
                 it[Keys.PC_PORT] = port
             }
         }
+    }
+
+    /** The PC answered that it does not know this token. Does nothing if another one is stored by now. */
+    suspend fun setPcRevoked(deviceToken: String) {
+        context.masterPdfDataStore.edit { if (it[Keys.PC_TOKEN] == deviceToken) it[Keys.PC_REVOKED] = true }
     }
 
     suspend fun setPcSyncEnabled(enabled: Boolean) {
