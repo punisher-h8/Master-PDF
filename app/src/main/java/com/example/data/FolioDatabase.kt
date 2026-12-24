@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.sync.SyncDao
+import com.example.sync.SyncItemEntity
 
 @Database(
     entities = [
@@ -13,17 +15,42 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PdfBookmarkEntity::class,
         PdfAnnotationEntity::class,
         PdfFolderEntity::class,
-        SavedSignatureEntity::class
+        SavedSignatureEntity::class,
+        SyncItemEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class FolioDatabase : RoomDatabase() {
     abstract fun pdfDao(): PdfDao
+    abstract fun syncDao(): SyncDao
 
     companion object {
         @Volatile
         private var INSTANCE: FolioDatabase? = null
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `localKey` TEXT NOT NULL,
+                        `fingerprint` TEXT,
+                        `sentSha256` TEXT,
+                        `state` TEXT NOT NULL,
+                        `linkedDocId` INTEGER,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_sync_items_kind_localKey` " +
+                        "ON `sync_items` (`kind`, `localKey`)"
+                )
+            }
+        }
 
         private val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -67,6 +94,9 @@ abstract class FolioDatabase : RoomDatabase() {
             }
         }
 
+        // Internal for the migration test. Must stay below the migrations it lists.
+        internal val MIGRATIONS = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+
         fun getInstance(context: Context): FolioDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -74,7 +104,7 @@ abstract class FolioDatabase : RoomDatabase() {
                     FolioDatabase::class.java,
                     "master_pdf_database"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(*MIGRATIONS)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
