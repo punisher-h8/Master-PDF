@@ -19,6 +19,12 @@ namespace MasterPdfSync.Core;
 public record SyncServices(DeviceStore Devices, PairingService Pairing, FileStore Files, string PcName)
 {
     public ChangeFeed Changes { get; init; } = new(TimeProvider.System);
+
+    /// <summary>Told when a phone has taken a PC file completely.</summary>
+    public Action<PairedDevice, RegistryEntry>? Sent { get; init; }
+
+    /// <summary>Told the address of this PC that a paired phone used.</summary>
+    public Action<IPEndPoint>? Reached { get; init; }
 }
 
 /// <summary>The HTTPS API the phones talk to. Nothing about a request is logged.</summary>
@@ -127,8 +133,8 @@ public partial class SyncServer
         app.MapPut("/v1/files/{kind}/{itemKey}", Authorized(s, (context, device) =>
             UploadAsync(context, device, s.Files)));
         app.MapGet("/v1/files", Authorized(s, (context, _) => Task.FromResult(List(context.Request, s.Files))));
-        app.MapGet("/v1/files/{fileId}/content", Authorized(s, (context, _) =>
-            Task.FromResult(Content((string)context.Request.RouteValues["fileId"]!, s.Files))));
+        app.MapGet("/v1/files/{fileId}/content", Authorized(s, (context, device) =>
+            Task.FromResult(Content((string)context.Request.RouteValues["fileId"]!, device, s))));
         var stopping = app.Lifetime.ApplicationStopping;
         app.MapGet("/v1/changes", Authorized(s, (context, device) => ChangesAsync(context, device, s, stopping),
             isSync: false));
@@ -216,6 +222,9 @@ public partial class SyncServer
             : null;
         if (device is null) return Task.FromResult(Results.Unauthorized());
         if (isSync) s.Devices.Touch(device.DeviceId);
+        if (context.Connection.LocalIpAddress is { } address)
+            s.Reached?.Invoke(new IPEndPoint(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address,
+                context.Connection.LocalPort));
         return handler(context, device);
     });
 
@@ -325,12 +334,12 @@ public partial class SyncServer
         : Results.Json(files.ListPcFiles()
             .Select(e => new { fileId = e.FileId, name = e.RelativePath, sha256 = e.Sha256, size = e.Size }));
 
-    private static IResult Content(string fileId, FileStore files)
+    private static IResult Content(string fileId, PairedDevice device, SyncServices s)
     {
         try
         {
-            return files.OpenPcFile(fileId) is { } stream
-                ? Results.Stream(stream, "application/pdf")
+            return s.Files.FindPcFile(fileId) is { } entry && s.Files.OpenPcFile(fileId) is { } stream
+                ? new PdfDownload(stream, () => s.Sent?.Invoke(device, entry))
                 : Results.NotFound();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -340,6 +349,30 @@ public partial class SyncServer
     }
 
     private static IResult Busy() => Results.Json(new { result = "busy" }, statusCode: StatusCodes.Status409Conflict);
+
+    // Unlike a stream result, it can tell whether the phone took everything.
+    private sealed class PdfDownload(Stream content, Action completed) : IResult
+    {
+        public async Task ExecuteAsync(HttpContext context)
+        {
+            await using (content.ConfigureAwait(false))
+            {
+                var response = context.Response;
+                response.ContentType = "application/pdf";
+                response.ContentLength = content.Length;
+                try
+                {
+                    await content.CopyToAsync(response.Body, context.RequestAborted).ConfigureAwait(false);
+                    await response.CompleteAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return; // The phone hung up.
+                }
+            }
+            if (!context.RequestAborted.IsCancellationRequested) completed();
+        }
+    }
 
     // Absent on the test server, which has no limit of its own.
     private static void LimitBody(HttpContext context, long bytes)

@@ -11,6 +11,7 @@ public enum ReceiveResult { Saved, Unchanged, HashMismatch, TooLarge, Busy }
 public partial class FileStore
 {
     internal const long MaxBytes = 500L * 1024 * 1024;
+    internal const int CopyBufferSize = 81920;
     private const string PcOrigin = "pc";
     private const string PcCopyMark = " (نسخة الكمبيوتر)";
     private const string StagingExtension = ".mpsync-tmp";
@@ -65,11 +66,55 @@ public partial class FileStore
         }
     }
 
+    /// <summary>
+    /// Copies a PDF of the user into the folder and returns the name it got. It is hidden until complete, so a
+    /// half-copied file is never listed.
+    /// </summary>
+    internal async Task<string> AddPcFileAsync(FileInfo source, Action<int> copied, CancellationToken ct)
+    {
+        lock (_gate) RequireFolder();
+        var temp = StagingPath(_paths.FilesDir);
+        try
+        {
+            await using (var input = new FileStream(source.FullName, FileMode.Open, FileAccess.Read,
+                FileShare.Read | FileShare.Delete))
+            await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                File.SetAttributes(temp, FileAttributes.Hidden);
+                var buffer = new byte[CopyBufferSize];
+                int read;
+                while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    copied(read);
+                }
+                output.Flush(flushToDisk: true);
+            }
+            File.SetLastWriteTimeUtc(temp, source.LastWriteTimeUtc);
+            ct.ThrowIfCancellationRequested();
+            lock (_gate)
+            {
+                FollowPhoneFiles(); // A phone file just deleted must not leave its registration to this one.
+                var name = FreeName(_paths.FilesDir, source.Name);
+                File.SetAttributes(temp, FileAttributes.Normal); // The hidden flag would move with the file.
+                File.Move(temp, FullPath(name));
+                return name;
+            }
+        }
+        finally
+        {
+            TryDelete(temp); // Does nothing once the file has been moved into place.
+        }
+    }
+
+    /// <summary>Returns null if there is no PC file with that id.</summary>
+    internal RegistryEntry? FindPcFile(string fileId) =>
+        _registry.All().FirstOrDefault(e => e.FileId == fileId && e.Origin == PcOrigin);
+
     /// <summary>Returns null if there is no PC file with that id.</summary>
     public Stream? OpenPcFile(string fileId)
     {
-        var entry = _registry.All().FirstOrDefault(e => e.FileId == fileId && e.Origin == PcOrigin);
-        if (entry is null) return null;
+        if (FindPcFile(fileId) is not { } entry) return null;
         try
         {
             return new FileStream(FullPath(entry.RelativePath), FileMode.Open, FileAccess.Read,
@@ -87,7 +132,7 @@ public partial class FileStore
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         await using var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         File.SetAttributes(temp, FileAttributes.Hidden);
-        var buffer = new byte[81920];
+        var buffer = new byte[CopyBufferSize];
         long total = 0;
         int read;
         while ((read = await body.ReadAsync(buffer, ct)) > 0)

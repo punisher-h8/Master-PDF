@@ -87,7 +87,7 @@ public static class StateRecovery
     }
 
     // "<name>.corrupt", with the time added when an earlier one is there.
-    private static string BackupPath(string path)
+    internal static string BackupPath(string path)
     {
         var backup = path + ".corrupt";
         if (!File.Exists(backup)) return backup;

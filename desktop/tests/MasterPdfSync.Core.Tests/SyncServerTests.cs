@@ -16,6 +16,8 @@ public sealed class SyncServerTests : IAsyncLifetime
     private readonly PairingService _pairing;
     private readonly SyncServices _services;
     private readonly SyncServer _server;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string, string)> _sent = [];
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _reached = [];
     private HttpClient _client = null!;
 
     public SyncServerTests()
@@ -23,7 +25,11 @@ public sealed class SyncServerTests : IAsyncLifetime
         _certificates = new CertificateStore(_temp.Paths);
         var devices = new DeviceStore(_temp.Paths);
         _pairing = new PairingService(devices, TimeProvider.System);
-        _services = new SyncServices(devices, _pairing, new FileStore(_temp.Paths, new FileRegistry(_temp.Paths), devices.IsPaired), "TEST-PC");
+        _services = new SyncServices(devices, _pairing, new FileStore(_temp.Paths, new FileRegistry(_temp.Paths), devices.IsPaired), "TEST-PC")
+        {
+            Sent = (device, entry) => _sent.Enqueue((device.Name, entry.RelativePath)),
+            Reached = address => _reached.Enqueue(address.ToString()),
+        };
         _server = new SyncServer(_services, _certificates, IPAddress.Loopback);
     }
 
@@ -159,6 +165,42 @@ public sealed class SyncServerTests : IAsyncLifetime
         Assert.Equal("from pc.pdf", listed.GetProperty("name").GetString());
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), listed.GetProperty("sha256").GetString());
         Assert.Equal(bytes, downloaded);
+    }
+
+    [Fact]
+    public async Task CompletedDownload_IsReportedAsSent_AndAnAbandonedOneIsNot()
+    {
+        await SignIn();
+        Directory.CreateDirectory(_temp.Paths.FilesDir);
+        File.WriteAllBytes(Path.Combine(_temp.Paths.FilesDir, "big.pdf"), RandomNumberGenerator.GetBytes(60_000_000));
+        var listed = Assert.Single((await _client.GetFromJsonAsync<JsonElement>("/v1/files?origin=pc")).EnumerateArray());
+        var path = $"/v1/files/{listed.GetProperty("fileId").GetString()}/content";
+
+        using (var abandoned = await _client.GetAsync(path, HttpCompletionOption.ResponseHeadersRead))
+        {
+            Assert.Equal(60_000_000, abandoned.Content.Headers.ContentLength);
+            await (await abandoned.Content.ReadAsStreamAsync()).ReadExactlyAsync(new byte[1000]);
+        }
+        await Task.Delay(300);
+        Assert.Empty(_sent);
+
+        Assert.Equal(60_000_000, (await _client.GetByteArrayAsync(path)).Length);
+        for (var i = 0; i < 100 && _sent.IsEmpty; i++) await Task.Delay(20);
+        Assert.Equal([("Pixel", "big.pdf")], _sent);
+        await _client.GetAsync("/v1/files/nope/content");
+        Assert.Single(_sent);
+    }
+
+    [Fact]
+    public async Task AddressAPairedPhoneUsed_IsReported()
+    {
+        await _client.GetAsync("/v1/status"); // Without a token, anyone could be asking.
+        Assert.Empty(_reached);
+
+        await SignIn();
+        await _client.GetAsync("/v1/status");
+
+        Assert.Equal($"127.0.0.1:{_client.BaseAddress!.Port}", Assert.Single(_reached));
     }
 
     [Fact]
