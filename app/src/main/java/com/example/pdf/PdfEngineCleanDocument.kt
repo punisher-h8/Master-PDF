@@ -1,7 +1,7 @@
 package com.example.pdf
 
 import android.graphics.Bitmap
-import android.graphics.Color
+import android.graphics.Canvas
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -11,8 +11,8 @@ import kotlin.math.roundToInt
 // The "Clean" document filter: divide every pixel by an estimate of the paper light so the
 // paper becomes white everywhere (no shadows, no tint) and the ink stays dark, then stretch the
 // levels, optionally keep the colour of stamps, and sharpen lightly. Everything is local, and
-// only one extra full-size bitmap (the result) is ever allocated: the paper estimate lives on a
-// 1/8-scale grid and the sharpening works on a few rows at a time.
+// no full-size memory beyond the destination bitmap is used: the paper estimate lives on a
+// 1/8-scale grid, the pass works on one row and the sharpening on a few rows at a time.
 
 private const val CLEAN_BLACK_POINT = 0.34f
 private const val CLEAN_WHITE_POINT = 0.92f
@@ -27,7 +27,9 @@ private const val CLEAN_UNSHARP_THRESHOLD = 2
 
 // Guards for pages that are not a white sheet.
 private const val CLEAN_ESTIMATE_FLOOR = 40f
-private const val CLEAN_DARK_PAGE_P95 = 90f
+private const val CLEAN_DARK_RAMP_START = 75f
+private const val CLEAN_DARK_RAMP_END = 105f
+private const val CLEAN_DARK_FLOOR = 90f
 private const val CLEAN_DARK_PAGE_BLEND = 0.5f
 
 private const val CLEAN_GAMMA_LUT_SIZE = 1024
@@ -35,26 +37,103 @@ private const val CLEAN_STRIP_ROWS = 32
 
 /**
  * Returns a NEW bitmap (never [source]) with the Clean look. [keepColor] true = "Clean" (colour
- * boosted 1.3x around the luminance), false = "Clean Gray". [source] is only read, never recycled.
+ * boosted 1.3x around the luminance), false = "Clean Gray". [source] is only read, never
+ * modified or recycled.
  */
 internal fun PdfEngine.applyCleanDocument(source: Bitmap, keepColor: Boolean): Bitmap {
+    val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    cleanDocumentInto(source, result, keepColor)
+    return result
+}
+
+/**
+ * Pipeline entry for CLEAN / CLEAN_GRAY: filter and intensity blend (sharpening stays in the
+ * caller). [rotated] is the page after rotation (it may be [source] itself); [source] is the
+ * caller's bitmap, which is only read, never written or recycled. A rotated page is first
+ * copied through a canvas into a fresh ARGB_8888 bitmap (a guaranteed readable, mutable base)
+ * and [rotated] is recycled at once. Live full-size bitmaps of the page, besides the caller's
+ * [source]:
+ *  - no rotation, intensity 100 or below: 1 (the result)
+ *  - rotation, intensity 100: 2 for a moment (rotated + base), then 1 (base filtered in place)
+ *  - rotation, intensity below 100: 2 (the base as the "original", and the result), after the
+ *    same 2-for-a-moment copy step; the blend runs in place on the result
+ * The returned bitmap may be an own bitmap only; it is never [source].
+ */
+internal fun PdfEngine.processCleanStage(
+    source: Bitmap,
+    rotated: Bitmap,
+    keepColor: Boolean,
+    intensityPercent: Int
+): Bitmap {
+    val intensity = intensityPercent.coerceIn(0, 100)
+    val base: Bitmap = if (rotated === source) {
+        source
+    } else {
+        val copy = Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
+        Canvas(copy).drawBitmap(rotated, 0f, 0f, null)
+        rotated.recycle() // the caller's own guard may recycle it again: harmless
+        copy
+    }
+    val own = base !== source
+    if (intensity == 0) {
+        return if (own) base else source.copy(Bitmap.Config.ARGB_8888, true)
+    }
+    if (intensity == 100 && own) {
+        cleanDocumentInto(base, base, keepColor)
+        return base
+    }
+    val dest = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+    cleanDocumentInto(base, dest, keepColor)
+    if (intensity < 100) cleanBlendInPlace(base, dest, intensity)
+    if (own) base.recycle()
+    return dest
+}
+
+/** dest = original * (100 - pct) + dest * pct, row by row, in place on [dest]. */
+private fun cleanBlendInPlace(original: Bitmap, dest: Bitmap, pct: Int) {
+    val w = dest.width
+    val h = dest.height
+    val a = IntArray(w)
+    val b = IntArray(w)
+    val inv = 100 - pct
+    for (y in 0 until h) {
+        original.getPixels(a, 0, w, 0, y, w, 1)
+        dest.getPixels(b, 0, w, 0, y, w, 1)
+        for (x in 0 until w) {
+            val o = a[x]
+            val f = b[x]
+            val r = (((o shr 16) and 255) * inv + ((f shr 16) and 255) * pct) / 100
+            val g = (((o shr 8) and 255) * inv + ((f shr 8) and 255) * pct) / 100
+            val bl = ((o and 255) * inv + (f and 255) * pct) / 100
+            b[x] = (255 shl 24) or (r shl 16) or (g shl 8) or bl
+        }
+        dest.setPixels(b, 0, w, 0, y, w, 1)
+    }
+}
+
+/**
+ * The worker. [dest] may be the same bitmap as [source] (in place): the paper grid is fully
+ * computed from [source] before the first write, and each row is read before it is written.
+ * Besides [dest] no full-size memory is used (rows and a few bands only).
+ */
+internal fun cleanDocumentInto(source: Bitmap, dest: Bitmap, keepColor: Boolean) {
     val w = source.width
     val h = source.height
-    val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    if (w == 0 || h == 0) return result
+    if (w == 0 || h == 0) return
 
     val grid = cleanPaperGrid(source)
-    val darkPage = cleanPercentile95(grid) < CLEAN_DARK_PAGE_P95
+    // 1 = fully dark page (95th percentile of the paper estimate <= 75), 0 = a normal page
+    // (>= 105), a smooth ramp in between so two similar pages never look wildly different.
+    val dark = ((CLEAN_DARK_RAMP_END - cleanPercentile95(grid)) /
+        (CLEAN_DARK_RAMP_END - CLEAN_DARK_RAMP_START)).coerceIn(0f, 1f)
+    val blend = CLEAN_DARK_PAGE_BLEND * dark
+    val estimateFloor = CLEAN_ESTIMATE_FLOOR + (CLEAN_DARK_FLOOR - CLEAN_ESTIMATE_FLOOR) * dark
     val boost = if (keepColor) CLEAN_COLOR_BOOST else 0f
-    // A dark page is not paper: do not stretch it to white. Its estimate is floored at the
-    // darkness threshold itself and half of the input is blended back (below).
-    val estimateFloor = if (darkPage) CLEAN_DARK_PAGE_P95 else CLEAN_ESTIMATE_FLOOR
 
     val lut = FloatArray(CLEAN_GAMMA_LUT_SIZE + 1) {
         (it.toFloat() / CLEAN_GAMMA_LUT_SIZE).pow(CLEAN_GAMMA)
     }
 
-    // Horizontal interpolation tables from full-resolution x to grid columns.
     val gw = grid.width
     val gh = grid.height
     val x0 = IntArray(w)
@@ -69,7 +148,7 @@ internal fun PdfEngine.applyCleanDocument(source: Bitmap, keepColor: Boolean): B
     }
 
     val row = IntArray(w)
-    val estRow = FloatArray(w * 3)
+    val vert = Array(3) { FloatArray(gw) }
     val range = CLEAN_WHITE_POINT - CLEAN_BLACK_POINT
     for (y in 0 until h) {
         source.getPixels(row, 0, w, 0, y, w, 1)
@@ -78,40 +157,45 @@ internal fun PdfEngine.applyCleanDocument(source: Bitmap, keepColor: Boolean): B
         val yb = min(ya + 1, gh - 1)
         val yf = fy - ya
         for (c in 0 until 3) {
-            val pa = grid.channels[c]
-            for (x in 0 until w) {
-                val top = pa[ya * gw + x0[x]] * (1f - xf[x]) + pa[ya * gw + x1[x]] * xf[x]
-                val bottom = pa[yb * gw + x0[x]] * (1f - xf[x]) + pa[yb * gw + x1[x]] * xf[x]
-                estRow[x * 3 + c] = max(top * (1f - yf) + bottom * yf, estimateFloor)
-            }
+            val g = grid.channels[c]
+            val v = vert[c]
+            for (i in 0 until gw) v[i] = g[ya * gw + i] * (1f - yf) + g[yb * gw + i] * yf
         }
+        val v0 = vert[0]
+        val v1 = vert[1]
+        val v2 = vert[2]
         for (x in 0 until w) {
+            val a = x0[x]
+            val b = x1[x]
+            val f = xf[x]
+            val er = max(v0[a] + (v0[b] - v0[a]) * f, estimateFloor)
+            val eg = max(v1[a] + (v1[b] - v1[a]) * f, estimateFloor)
+            val eb = max(v2[a] + (v2[b] - v2[a]) * f, estimateFloor)
             val p = row[x]
-            val r0 = Color.red(p)
-            val g0 = Color.green(p)
-            val b0 = Color.blue(p)
-            val nr = min(r0 / estRow[x * 3], 1.2f)
-            val ng = min(g0 / estRow[x * 3 + 1], 1.2f)
-            val nb = min(b0 / estRow[x * 3 + 2], 1.2f)
+            val r0 = (p shr 16) and 255
+            val g0 = (p shr 8) and 255
+            val b0 = p and 255
+            val nr = min(r0 / er, 1.2f)
+            val ng = min(g0 / eg, 1.2f)
+            val nb = min(b0 / eb, 1.2f)
             val lum = nr * 0.299f + ng * 0.587f + nb * 0.114f
-            val lr = cleanLevel(lum + (nr - lum) * boost, range, lut)
-            val lg = cleanLevel(lum + (ng - lum) * boost, range, lut)
-            val lb = cleanLevel(lum + (nb - lum) * boost, range, lut)
-            var r = lr * 255f
-            var g = lg * 255f
-            var b = lb * 255f
-            if (darkPage) {
-                r = r * (1f - CLEAN_DARK_PAGE_BLEND) + r0 * CLEAN_DARK_PAGE_BLEND
-                g = g * (1f - CLEAN_DARK_PAGE_BLEND) + g0 * CLEAN_DARK_PAGE_BLEND
-                b = b * (1f - CLEAN_DARK_PAGE_BLEND) + b0 * CLEAN_DARK_PAGE_BLEND
+            var r = cleanLevel(lum + (nr - lum) * boost, range, lut) * 255f
+            var g = cleanLevel(lum + (ng - lum) * boost, range, lut) * 255f
+            var bl = cleanLevel(lum + (nb - lum) * boost, range, lut) * 255f
+            if (blend > 0f) {
+                r += (r0 - r) * blend
+                g += (g0 - g) * blend
+                bl += (b0 - bl) * blend
             }
-            row[x] = Color.rgb(r.roundToInt().coerceIn(0, 255), g.roundToInt().coerceIn(0, 255), b.roundToInt().coerceIn(0, 255))
+            row[x] = (255 shl 24) or
+                (r.roundToInt().coerceIn(0, 255) shl 16) or
+                (g.roundToInt().coerceIn(0, 255) shl 8) or
+                bl.roundToInt().coerceIn(0, 255)
         }
-        result.setPixels(row, 0, w, 0, y, w, 1)
+        dest.setPixels(row, 0, w, 0, y, w, 1)
     }
 
-    cleanUnsharpInPlace(result)
-    return result
+    cleanUnsharpInPlace(dest)
 }
 
 private fun cleanLevel(v: Float, range: Float, lut: FloatArray): Float {
@@ -140,9 +224,9 @@ private fun cleanPaperGrid(source: Bitmap): CleanGrid {
         for (x in 0 until w) {
             val p = row[x]
             val i = base + cellX[x]
-            sums[0][i] += Color.red(p)
-            sums[1][i] += Color.green(p)
-            sums[2][i] += Color.blue(p)
+            sums[0][i] += (p shr 16) and 255
+            sums[1][i] += (p shr 8) and 255
+            sums[2][i] += p and 255
             counts[i]++
         }
     }
@@ -189,16 +273,30 @@ private fun cleanGaussianKernel(sigma: Float): FloatArray {
 private fun cleanBlur(src: FloatArray, w: Int, h: Int, kernel: FloatArray): FloatArray {
     val r = kernel.size / 2
     val tmp = FloatArray(w * h)
-    for (y in 0 until h) for (x in 0 until w) {
-        var s = 0f
-        for (k in -r..r) s += src[y * w + (x + k).coerceIn(0, w - 1)] * kernel[k + r]
-        tmp[y * w + x] = s
+    for (y in 0 until h) {
+        val base = y * w
+        for (x in 0 until w) {
+            var s = 0f
+            if (x >= r && x < w - r) {
+                for (k in -r..r) s += src[base + x + k] * kernel[k + r]
+            } else {
+                for (k in -r..r) s += src[base + (x + k).coerceIn(0, w - 1)] * kernel[k + r]
+            }
+            tmp[base + x] = s
+        }
     }
     val out = FloatArray(w * h)
-    for (y in 0 until h) for (x in 0 until w) {
-        var s = 0f
-        for (k in -r..r) s += tmp[(y + k).coerceIn(0, h - 1) * w + x] * kernel[k + r]
-        out[y * w + x] = s
+    for (y in 0 until h) {
+        val interior = y >= r && y < h - r
+        for (x in 0 until w) {
+            var s = 0f
+            if (interior) {
+                for (k in -r..r) s += tmp[(y + k) * w + x] * kernel[k + r]
+            } else {
+                for (k in -r..r) s += tmp[(y + k).coerceIn(0, h - 1) * w + x] * kernel[k + r]
+            }
+            out[y * w + x] = s
+        }
     }
     return out
 }
@@ -256,12 +354,23 @@ private fun cleanUnsharpInPlace(bmp: Bitmap) {
                 var sr = 0f
                 var sg = 0f
                 var sb = 0f
-                for (k in -r..r) {
-                    val p = buf[j * w + (x + k).coerceIn(0, w - 1)]
-                    val wk = kernel[k + r]
-                    sr += Color.red(p) * wk
-                    sg += Color.green(p) * wk
-                    sb += Color.blue(p) * wk
+                val rowBase = j * w
+                if (x >= r && x < w - r) {
+                    for (k in -r..r) {
+                        val p = buf[rowBase + x + k]
+                        val wk = kernel[k + r]
+                        sr += ((p shr 16) and 255) * wk
+                        sg += ((p shr 8) and 255) * wk
+                        sb += (p and 255) * wk
+                    }
+                } else {
+                    for (k in -r..r) {
+                        val p = buf[rowBase + (x + k).coerceIn(0, w - 1)]
+                        val wk = kernel[k + r]
+                        sr += ((p shr 16) and 255) * wk
+                        sg += ((p shr 8) and 255) * wk
+                        sb += (p and 255) * wk
+                    }
                 }
                 val o = (j * w + x) * 3
                 horiz[o] = sr
@@ -285,11 +394,10 @@ private fun cleanUnsharpInPlace(bmp: Bitmap) {
                     bb += horiz[o + 2] * wk
                 }
                 val p = buf[jc * w + x]
-                out[x] = Color.rgb(
-                    cleanSharpenChannel(Color.red(p), br, amount),
-                    cleanSharpenChannel(Color.green(p), bg, amount),
-                    cleanSharpenChannel(Color.blue(p), bb, amount)
-                )
+                out[x] = (255 shl 24) or
+                    (cleanSharpenChannel((p shr 16) and 255, br, amount) shl 16) or
+                    (cleanSharpenChannel((p shr 8) and 255, bg, amount) shl 8) or
+                    cleanSharpenChannel(p and 255, bb, amount)
             }
             bmp.setPixels(out, 0, w, 0, y, w, 1)
         }

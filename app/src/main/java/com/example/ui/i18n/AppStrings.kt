@@ -566,8 +566,15 @@ sealed interface AppStrings {
             ScanFilterMode.CLEAN_GRAY -> "نظيف رمادي"
         }
         EnglishStrings -> when (mode) {
+            ScanFilterMode.MAGIC_SCAN -> mode.label
+            ScanFilterMode.BLACK_WHITE -> mode.label
+            ScanFilterMode.GRAYSCALE -> mode.label
+            ScanFilterMode.WARM_ARCHIVE -> mode.label
+            ScanFilterMode.ORIGINAL -> mode.label
+            ScanFilterMode.SHADOW_REMOVAL -> mode.label
+            ScanFilterMode.AUTO_ENHANCE -> mode.label
             ScanFilterMode.CLEAN -> "Clean"
-            else -> mode.label
+            ScanFilterMode.CLEAN_GRAY -> mode.label
         }
     }
 

@@ -148,4 +148,71 @@ class PdfEngineCleanDocumentTest {
         assertEquals(src.height, out.width)
         assertEquals(src.width, out.height)
     }
+
+    @Test
+    fun `the dark page treatment ramps smoothly instead of a cliff`() {
+        // Uniform pages whose paper estimate (95th percentile) is 89 and 91.
+        fun meanLum(v: Int): Double {
+            val out = PdfEngine.applyCleanDocument(uniform(64, 64, v), true)
+            return lum(out.getPixel(32, 32))
+        }
+        val diff = Math.abs(meanLum(89) - meanLum(91))
+        assertTrue("diff $diff", diff <= 6)
+    }
+
+    @Test
+    fun `a big solid black block stays black and the paper around it stays white`() {
+        // The closing (dilate then erode, radius 5 on the 1/8 grid = 40 px) keeps a block
+        // larger than its window dark, and a black pixel stays black whatever the estimate is.
+        val bmp = uniform(600, 600, 255)
+        for (y in 225 until 375) for (x in 225 until 375) bmp.setPixel(x, y, Color.BLACK)
+        val out = PdfEngine.applyCleanDocument(bmp, true)
+        assertTrue(lum(out.getPixel(300, 300)) <= 60)
+        assertTrue(lum(out.getPixel(150, 300)) >= 245)
+        assertTrue(lum(out.getPixel(300, 450)) >= 245)
+    }
+
+    @Test
+    fun `rotated with intensity 50 gives the swapped size and a blended pixel`() {
+        val src = page()
+        val full = PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.CLEAN, 100, 0)
+        val half = PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.CLEAN, 50, 0)
+        assertEquals(src.height, half.width)
+        assertEquals(src.width, half.height)
+        assertTrue(!src.isRecycled)
+        // intensity 0 is the rotated original; the 50 % result is the middle of original and full.
+        val none = PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.CLEAN, 0, 0)
+        for ((px, py) in listOf(10 to 10, 100 to 200, 400 to 350)) {
+            val o = none.getPixel(px, py)
+            val f = full.getPixel(px, py)
+            val h = half.getPixel(px, py)
+            for (shift in listOf(16, 8, 0)) {
+                val expected = (((o shr shift) and 255) + ((f shr shift) and 255)) / 2.0
+                assertEquals(expected, ((h shr shift) and 255).toDouble(), 2.0)
+            }
+        }
+    }
+
+    @Test
+    fun `a clean pass leaves the callers bitmap untouched`() {
+        val src = page()
+        val before = IntArray(src.width * src.height).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }
+        for (rot in listOf(0, 90)) for (pct in listOf(0, 50, 100)) {
+            PdfEngine.processScannedBitmap(src, rot, ScanFilterMode.CLEAN, pct, 0)
+        }
+        val after = IntArray(src.width * src.height).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }
+        assertTrue(before.contentEquals(after))
+        assertTrue(!src.isRecycled)
+    }
+
+    @Test
+    fun `timing of a 12 megapixel page (informational)`() {
+        org.junit.Assume.assumeTrue(Runtime.getRuntime().maxMemory() >= 512L * 1024 * 1024)
+        val bmp = Bitmap.createBitmap(4000, 3000, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.rgb(230, 230, 225))
+        val t0 = System.nanoTime()
+        val out = PdfEngine.processScannedBitmap(bmp, 0, ScanFilterMode.CLEAN, 100, 0)
+        println("CLEAN 12MP: ${(System.nanoTime() - t0) / 1_000_000} ms")
+        assertEquals(4000, out.width)
+    }
 }

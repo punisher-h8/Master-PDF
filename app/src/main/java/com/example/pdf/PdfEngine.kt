@@ -435,6 +435,18 @@ object PdfEngine {
     /**
      * Real Document Scanner Image Filter Matrix (used both for live Compose preview and final PDF baking).
      */
+    private fun contrastLift(contrast: Float, lift: Float): ColorMatrix {
+        val translate = (-0.5f * contrast + 0.5f) * 255f + lift
+        return ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    }
+
     fun scanFilterColorMatrix(mode: ScanFilterMode): ColorMatrix {
         return when (mode) {
             ScanFilterMode.ORIGINAL -> ColorMatrix()
@@ -507,33 +519,9 @@ object PdfEngine {
             }
             // CLEAN and CLEAN_GRAY: thumbnails and the quick placeholder only. The real
             // illumination-flattening algorithm is applyCleanDocument.
-            ScanFilterMode.CLEAN -> {
-                val contrast = 1.5f
-                val translate = (-0.5f * contrast + 0.5f) * 255f + 30f
-                ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            }
-            ScanFilterMode.CLEAN_GRAY -> {
-                val gray = ColorMatrix().apply { setSaturation(0f) }
-                val contrast = 1.5f
-                val translate = (-0.5f * contrast + 0.5f) * 255f + 20f
-                val boost = ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                gray.postConcat(boost)
-                gray
-            }
+            ScanFilterMode.CLEAN -> contrastLift(1.5f, 30f)
+            ScanFilterMode.CLEAN_GRAY -> ColorMatrix().apply { setSaturation(0f) }
+                .also { it.postConcat(contrastLift(1.5f, 20f)) }
             ScanFilterMode.AUTO_ENHANCE -> {
                 // Stronger contrast boost around mid-grey to approximate auto black/white points
                 val contrast = 1.6f
@@ -961,15 +949,22 @@ object PdfEngine {
         } else {
             source
         }
-        var output = Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
+        val isClean = filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY
+        // The clean filters need no drawn copy: they read `rotated` and write one result (see
+        // processCleanStage for the bitmap count) and apply the intensity blend themselves.
+        var output = if (isClean) {
+            processCleanStage(source, rotated, filterMode == ScanFilterMode.CLEAN, filterIntensityPercent)
+        } else {
+            Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
+        }
         val canvas = Canvas(output)
-        canvas.drawColor(Color.WHITE)
+        if (!isClean) canvas.drawColor(Color.WHITE)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
             // SHADOW_REMOVAL, AUTO_ENHANCE, CLEAN and CLEAN_GRAY, like BLACK_WHITE, run their own real per-pixel
             // algorithm below instead of using the ColorMatrix tint as their actual visual
             // effect -- the tint is only a cheap approximation used for the live Compose
             // preview. Applying it here too would double up on top of the real algorithm, so
-            // it's skipped for these two modes exactly as it already is for ORIGINAL.
+            // it's skipped for these modes exactly as it already is for ORIGINAL.
             if (filterMode != ScanFilterMode.ORIGINAL &&
                 filterMode != ScanFilterMode.SHADOW_REMOVAL &&
                 filterMode != ScanFilterMode.AUTO_ENHANCE &&
@@ -979,8 +974,10 @@ object PdfEngine {
                 colorFilter = ColorMatrixColorFilter(scanFilterColorMatrix(filterMode))
             }
         }
-        canvas.drawBitmap(rotated, 0f, 0f, paint)
-        if (filterMode == ScanFilterMode.BLACK_WHITE) {
+        if (!isClean) canvas.drawBitmap(rotated, 0f, 0f, paint)
+        if (isClean) {
+            // Already done above (filter + intensity blend in place).
+        } else if (filterMode == ScanFilterMode.BLACK_WHITE) {
             // Extract pixels and recycle `output` *before* the threshold helper allocates its
             // own result bitmap, so the pre-threshold and post-threshold bitmaps (each a full
             // ARGB_8888 copy of the page) are never both live in memory at the same time.
@@ -1014,18 +1011,12 @@ object PdfEngine {
             val preAutoEnhance = output
             output = applyAutoEnhance(output)
             if (preAutoEnhance !== output) preAutoEnhance.recycle()
-        } else if (filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY) {
-            // Same recycle-early discipline as the branches above: `output` is our own drawn
-            // copy, so it is recycled as soon as the clean filter has produced its result.
-            // `rotated` stays alive (blendTowardOriginal still needs it) and is never recycled
-            // here.
-            val preClean = output
-            output = applyCleanDocument(output, keepColor = filterMode == ScanFilterMode.CLEAN)
-            if (preClean !== output) preClean.recycle()
         }
         val preBlend = output
-        output = blendTowardOriginal(rotated, output, filterIntensityPercent)
-        if (preBlend !== output) preBlend.recycle()
+        if (!isClean) {
+            output = blendTowardOriginal(rotated, output, filterIntensityPercent)
+            if (preBlend !== output) preBlend.recycle()
+        }
         // Only now may `rotated` be recycled: nothing downstream reads it after this point.
         // `rotated === source` means the caller (createScannedPdf) owns `source`/`raw` and
         // already recycles it itself, so this function must never recycle it. The `rotated !==

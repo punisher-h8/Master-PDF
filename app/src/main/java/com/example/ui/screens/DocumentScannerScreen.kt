@@ -87,6 +87,10 @@ import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.rememberDocumentScanLauncher
 import java.util.UUID
 
+// The Clean filters come first in the chip row, as the recommended choice.
+private val SCAN_FILTER_CHIPS: List<ScanFilterMode> = listOf(ScanFilterMode.CLEAN, ScanFilterMode.CLEAN_GRAY)
+    .let { first -> first + (ScanFilterMode.entries - first.toSet()) }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DocumentScannerScreen(
@@ -512,9 +516,7 @@ fun DocumentScannerScreen(
                             )
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // The Clean filters come first in the row, as the recommended choice.
-                            val cleanFirst = listOf(ScanFilterMode.CLEAN, ScanFilterMode.CLEAN_GRAY)
-                            items(cleanFirst + (ScanFilterMode.entries - cleanFirst.toSet())) { mode ->
+                            items(SCAN_FILTER_CHIPS) { mode ->
                                 FilterChip(
                                     selected = activePage.filterMode == mode,
                                     onClick = {
