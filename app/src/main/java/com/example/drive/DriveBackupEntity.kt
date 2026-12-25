@@ -18,9 +18,27 @@ enum class BackupState {
     /** The project was deleted on another phone. The document here is kept, but not backed up again. */
     GONE,
 
-    /** The project was deleted, and its Drive file has to go too. */
-    DELETE
+    /** The user deleted the project itself: whatever Drive holds of it has to go too. */
+    DELETE,
+
+    /**
+     * The user deleted the document. Its project and its Drive file go too, but only if Drive still holds
+     * the version that this phone last confirmed there.
+     */
+    DELETE_DOCUMENT,
+
+    /**
+     * The document has no project yet, and is this user's: nobody else on this phone may link it. The row
+     * has [unlinkedKey] in place of a project.
+     */
+    UNLINKED;
+
+    /** The project is about to go. */
+    val isDeletion: Boolean get() = this == DELETE || this == DELETE_DOCUMENT
 }
+
+/** Never a project id: those have no colon. */
+internal fun unlinkedKey(documentId: Long) = "unlinked:$documentId"
 
 /**
  * The backup of one cloud project of one user. A row also says that the project is this user's: the

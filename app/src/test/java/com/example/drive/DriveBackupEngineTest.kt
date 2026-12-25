@@ -648,6 +648,207 @@ class DriveBackupEngineTest {
         assertEquals("p1", database.pdfDao().getDocumentById(doc.id)!!.cloudProjectId)
     }
 
+    // Deleting a document
+
+    private suspend fun delete(doc: PdfDocumentEntity) = cloud.deleteDocument("alice", database.pdfDao().getDocumentById(doc.id)!!)
+
+    @Test
+    fun aDeletedDocument_takesItsBackupAndProjectAlong() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        delete(doc)
+        engine.runOnce()
+        assertTrue(drive.files.isEmpty())
+        assertTrue(store.projects.isEmpty())
+        assertNull(state("p1"))
+    }
+
+    @Test
+    fun aNewerVersionInDrive_survivesTheDeletionOfTheOldCopy() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        drive.files.clear()
+        drive.put("p1", "%PDF1 newer")
+        engine.runOnce()
+        assertEquals(BackupState.CONFLICT, state("p1"))
+        delete(doc)
+        engine.runOnce()
+        assertEquals("%PDF1 newer", drive.text("p1"))
+        assertTrue("alice" to "p1" in store.projects)
+    }
+
+    @Test
+    fun aVersionThatCameAfterTheDeletionWasQueued_survivesIt() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        delete(doc) // Offline.
+        drive.files.clear()
+        drive.put("p1", "%PDF1 newer")
+        engine.runOnce()
+        assertEquals("%PDF1 newer", drive.text("p1"))
+        assertTrue("alice" to "p1" in store.projects)
+        assertNull(state("p1"))
+    }
+
+    @Test
+    fun aVersionUploadedDuringThePass_survivesTheDeletionToo() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        delete(doc)
+        var first = true
+        drive.afterList = {
+            if (first) {
+                first = false
+                drive.put("p1", "%PDF1 newer")
+            }
+        }
+        engine.runOnce()
+        assertTrue("%PDF1 newer" in drive.all("p1"))
+        assertTrue("alice" to "p1" in store.projects)
+    }
+
+    @Test
+    fun aProjectDeletedFromTheCloudList_goesWithEveryVersion() = runBlocking {
+        addDocument("p1")
+        engine.runOnce()
+        drive.put("p1", "%PDF1 newer")
+        cloud.deleteProject("alice", "p1")
+        engine.runOnce()
+        assertTrue(drive.files.isEmpty())
+    }
+
+    @Test
+    fun aProjectThatCannotBeDeletedYet_isTriedAgain() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        delete(doc)
+        store.down = IOException("offline")
+        assertEquals(PassResult.RETRY, engine.runOnce())
+        store.down = null
+        engine.runOnce()
+        assertTrue(store.projects.isEmpty())
+        assertNull(state("p1"))
+    }
+
+    // One document must not stop the others
+
+    @Test
+    fun aProjectThatMayNotBeRead_failsAlone_andNotSilently() = runBlocking {
+        addDocument("p1")
+        engine.runOnce()
+        drive.files.clear()
+        store.unreadable += "p1"
+        addDocument("p2")
+        assertEquals(PassResult.DONE, engine.runOnce())
+        assertEquals(DriveProblem.FAILED, problem())
+        assertEquals("%PDF1 p2", drive.text("p2"))
+    }
+
+    @Test
+    fun firestoreFailingForOneDocument_affectsOnlyThatOne() = runBlocking {
+        drive.put("p1", "%PDF1 the real one")
+        addDocument("p1", "%PDF1 x", title = "unlucky") // Needs a project of its own.
+        store.unreachable += "unlucky"
+        addDocument("p2", "%PDF1 longer, so it comes later")
+        addDocument("p3")
+        engine.runOnce()
+        assertEquals(PassResult.RETRY, engine.runOnce())
+        assertEquals("%PDF1 longer, so it comes later", drive.text("p2"))
+        assertEquals("%PDF1 p3", drive.text("p3"))
+        assertEquals("%PDF1 the real one", drive.text("p1"))
+        assertEquals(DriveProblem.OFFLINE, problem())
+        store.unreachable.clear()
+        engine.runOnce()
+        assertNull(problem())
+    }
+
+    @Test
+    fun withoutAnyFirestore_thePassDoesNotAskForEveryDocument() = runBlocking {
+        repeat(20) { addDocument(null, "%PDF1 $it") }
+        var asked = 0
+        store.onSave = { asked++; throw IOException("offline") }
+        engine.runOnce()
+        assertTrue("$asked", asked in 1..5)
+    }
+
+    @Test
+    fun anUnexpectedError_isAProblem_notASuccess() = runBlocking {
+        addDocument("p1")
+        drive.beforeUpload = { throw IllegalStateException("bug") }
+        assertEquals(PassResult.DONE, engine.runOnce())
+        assertEquals(DriveProblem.FAILED, problem())
+        assertNull(prefs.driveBackupFlow("alice").first().lastBackupAt)
+    }
+
+    @Test
+    fun aDocumentWhoseProjectIsNotInTheAccount_isNotUploaded() = runBlocking {
+        addDocument("p1", claimedBy = null)
+        store.projects.clear()
+        engine.runOnce()
+        assertTrue(drive.files.isEmpty())
+        assertNull(state("p1"))
+    }
+
+    @Test
+    fun aDocumentOfAnotherUser_isNeverLinkedOrUploaded() = runBlocking {
+        val doc = addDocument(null, "%PDF1 of alice")
+        store.down = IOException("offline")
+        engine.runOnce()
+        account = bob
+        store.down = null
+        prefs.setDriveBackupEnabled("bob", true)
+        engine.runOnce()
+        assertTrue(drives.getValue("bob").files.isEmpty())
+        assertNull(database.pdfDao().getDocumentById(doc.id)!!.cloudProjectId)
+        assertNull(problem("bob"))
+        account = alice
+        engine.runOnce()
+        assertEquals("%PDF1 of alice", drive.files.values.single().second.decodeToString())
+    }
+
+    @Test
+    fun aScansTextRewrittenOffline_becomesADocumentOfItsOwn() = runBlocking {
+        drive.put("p1", "%PDF1 the scan")
+        val text = addDocument("p1", "%PDF1 my text", claimedBy = null, type = "CREATED", projectType = "SCANNED", body = "my text")
+        store.down = IOException("offline")
+        runCatching { cloud.sync("alice", text) }
+        store.down = null
+        engine.runOnce()
+        assertEquals("%PDF1 the scan", drive.text("p1"))
+        assertEquals("%PDF1 my text", drive.text(database.pdfDao().getDocumentById(text.id)!!.cloudProjectId!!))
+        assertNull(state("p1"))
+    }
+
+    // What Drive really stored
+
+    @Test
+    fun aLockThatDriveDidNotStore_isCorrectedByTheNextPass() = runBlocking {
+        addDocument("p1", locked = true)
+        drive.storesLock = { "from an upload that began earlier" }
+        engine.runOnce()
+        assertEquals("from an upload that began earlier", dao.find("alice", "p1")!!.lockHash)
+        engine.runOnce()
+        assertEquals(LOCK, drive.files.values.single().first.lockHash)
+        assertEquals(LOCK, dao.find("alice", "p1")!!.lockHash)
+        assertEquals(1, drive.uploads.size)
+    }
+
+    @Test
+    fun aFileThatChangesBeforeItIsSent_isReadAgainInTheSamePass() = runBlocking {
+        val doc = addDocument("p1")
+        var first = true
+        drive.beforeUpload = {
+            if (first) {
+                first = false
+                change(doc, "%PDF1 changed")
+                throw DriveFileChangedException()
+            }
+        }
+        engine.runOnce()
+        assertEquals("%PDF1 changed", drive.text("p1"))
+        assertEquals(BackupState.DONE, state("p1"))
+    }
+
     private companion object {
         val LOCK = "a".repeat(32) + ":" + "b".repeat(64)
     }

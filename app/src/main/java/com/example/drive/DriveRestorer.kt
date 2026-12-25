@@ -79,6 +79,8 @@ class DriveRestorer(
         restores.withLock {
             // Someone else may have been faster.
             repository.localDocumentOf(account.uid, project)?.let { return@withLock it }
+            if (currentAccount()?.uid != account.uid) return@withLock null
+            repository.linkIdentical(project, account.uid, backup)?.let { return@withLock it }
             tempFolder.deleteRecursively() // What a crash left behind.
             tempFolder.mkdirs()
             val temp = File.createTempFile("restore-", ".part", tempFolder)

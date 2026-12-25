@@ -14,6 +14,9 @@ import java.io.IOException
 /** The cloud does not take this document, and trying again would not help. */
 class CloudRefusedException : Exception("Refused by the cloud")
 
+/** The cloud could not be reached. Kept apart from a network error of Drive, which is asked separately. */
+class CloudUnreachableException : IOException("The cloud cannot be reached")
+
 /** The user's cloud projects. Everything throws an IOException if the cloud cannot be reached. */
 interface CloudProjectStore {
     /** What the project was made as, a name of `PdfSourceType`. Null if the user has no such project. */
@@ -31,7 +34,6 @@ interface CloudProjectStore {
 
     suspend fun saveAnnotations(uid: String, projectId: String, strokes: Map<Int, List<InkStroke>>)
 
-    /** Best effort: offline, Firestore does it later. */
     suspend fun delete(uid: String, projectId: String)
 }
 
@@ -72,7 +74,7 @@ class FirestoreProjectStore(private val repository: CloudSyncRepository) : Cloud
     }
 
     override suspend fun delete(uid: String, projectId: String) {
-        repository.deleteProject(uid, projectId)
+        limited { repository.deleteProject(uid, projectId).getOrThrow() }
     }
 
     // Offline, Firestore can wait for the connection without an end.

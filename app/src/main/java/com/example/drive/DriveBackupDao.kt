@@ -26,7 +26,7 @@ interface DriveBackupDao {
     @Query("SELECT DISTINCT projectId FROM drive_backups")
     suspend fun knownProjects(): List<String>
 
-    @Query("SELECT COUNT(*) FROM drive_backups WHERE uid = :uid AND state = 'DELETE'")
+    @Query("SELECT COUNT(*) FROM drive_backups WHERE uid = :uid AND state IN ('DELETE', 'DELETE_DOCUMENT')")
     suspend fun deletionCount(uid: String): Int
 
     @Upsert
@@ -45,8 +45,9 @@ interface DriveBackupDao {
      */
     @Transaction
     suspend fun claim(uid: String, projectId: String, documentId: Long) {
+        forget(uid, unlinkedKey(documentId))
         val row = find(uid, projectId)
-        val over = row?.state == BackupState.DELETE || row?.state == BackupState.GONE
+        val over = row?.state?.isDeletion == true || row?.state == BackupState.GONE
         if (row != null && row.documentId == documentId && !over) return
         upsert(
             DriveBackupEntity(
@@ -58,12 +59,12 @@ interface DriveBackupDao {
 
     /** Has the Drive file of a deleted project deleted, now or once there is a connection. */
     @Transaction
-    suspend fun queueDeletion(uid: String, projectId: String) {
+    suspend fun queueDeletion(uid: String, projectId: String, state: BackupState = BackupState.DELETE) {
         val row = find(uid, projectId)
         upsert(
             DriveBackupEntity(
                 uid, projectId, row?.documentId ?: 0, row?.fingerprint, row?.driveFileId, row?.confirmedMd5,
-                row?.lockHash, BackupState.DELETE
+                row?.lockHash, state
             )
         )
     }
@@ -71,7 +72,7 @@ interface DriveBackupDao {
     /** Changes nothing about a project that was deleted meanwhile. */
     @Query(
         "UPDATE drive_backups SET state = :state, updatedAt = :at " +
-            "WHERE uid = :uid AND projectId = :projectId AND state != 'DELETE'"
+            "WHERE uid = :uid AND projectId = :projectId AND state NOT IN ('DELETE', 'DELETE_DOCUMENT')"
     )
     suspend fun setState(uid: String, projectId: String, state: BackupState, at: Long = System.currentTimeMillis())
 
@@ -100,12 +101,34 @@ interface DriveBackupDao {
     @Query("UPDATE pdf_documents SET cloudProjectId = :projectId WHERE id = :documentId")
     suspend fun setProjectOf(documentId: Long, projectId: String?)
 
+    /** Gives a document its project, unless it is gone or has another one than [old] by now. */
+    @Query("UPDATE pdf_documents SET cloudProjectId = :projectId WHERE id = :documentId AND cloudProjectId IS :old")
+    suspend fun linkIfStill(documentId: Long, old: String?, projectId: String): Int
+
+    @Query("SELECT cloudProjectId FROM pdf_documents WHERE id = :documentId")
+    suspend fun projectOf(documentId: Long): String?
+
+    /** Notes that a document without a project is this user's. */
+    suspend fun keepFor(uid: String, documentId: Long) {
+        val key = unlinkedKey(documentId)
+        if (find(uid, key) == null) {
+            upsert(DriveBackupEntity(uid, key, documentId, null, null, null, null, BackupState.UNLINKED))
+        }
+    }
+
+    /** Whose a document without a project is. Empty for one that was made as a guest. */
+    @Query("SELECT uid FROM drive_backups WHERE projectId = :key AND state = 'UNLINKED'")
+    suspend fun keptFor(key: String): List<String>
+
+    @Query("DELETE FROM drive_backups WHERE projectId = :key AND state = 'UNLINKED'")
+    suspend fun forgetKept(key: String)
+
     /** Moves a document out of a project it shares with something else, into one of its own. */
     @Transaction
     suspend fun moveToOwnProject(uid: String, documentId: Long, from: String, to: String) {
         setProjectOf(documentId, to)
         // Never a deletion: what Drive holds of the old project stays.
-        if (find(uid, from)?.let { it.documentId == documentId && it.state != BackupState.DELETE } == true) forget(uid, from)
+        if (find(uid, from)?.let { it.documentId == documentId && !it.state.isDeletion } == true) forget(uid, from)
         claim(uid, to, documentId)
     }
 
@@ -113,9 +136,9 @@ interface DriveBackupDao {
     @Query("DELETE FROM drive_backups WHERE uid = :uid AND state = 'DELETE' AND driveFileId IS NULL")
     suspend fun forgetUnseenDeletions(uid: String)
 
-    /** Ends a deletion that was carried out, unless the project was linked again meanwhile. */
-    @Query("DELETE FROM drive_backups WHERE uid = :uid AND projectId = :projectId AND state = 'DELETE'")
-    suspend fun deletionDone(uid: String, projectId: String)
+    /** Ends a deletion that was carried out, unless something else was asked for meanwhile. */
+    @Query("DELETE FROM drive_backups WHERE uid = :uid AND projectId = :projectId AND state = :state")
+    suspend fun deletionDone(uid: String, projectId: String, state: BackupState)
 
     @Query("DELETE FROM drive_backups WHERE uid = :uid AND projectId = :projectId")
     suspend fun forget(uid: String, projectId: String)
@@ -137,6 +160,7 @@ interface DriveBackupDao {
         unlink: List<Long> = emptyList()
     ): Long {
         unlink.forEach { setProjectOf(it, null) }
+        forget(uid, unlinkedKey(document.id))
         val id = if (document.id == 0L) insertDocument(document) else document.id.also { updateDocument(document) }
         upsert(
             DriveBackupEntity(
@@ -144,5 +168,13 @@ interface DriveBackupDao {
             )
         )
         return id
+    }
+
+    /** [saveRestored] for a document that has no project yet. Null if it has got one meanwhile. */
+    @Transaction
+    suspend fun linkRestored(
+        uid: String, projectId: String, document: PdfDocumentEntity, fingerprint: String, backup: DriveFile, unlink: List<Long>
+    ): Long? = if (projectOf(document.id) != null) null else {
+        saveRestored(uid, projectId, document, fingerprint, backup, unlink)
     }
 }

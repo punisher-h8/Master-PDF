@@ -276,6 +276,46 @@ class DriveRestorerTest {
         assertFalse(target.exists())
     }
 
+    private suspend fun addLocal(text: String, project: String? = null): Long {
+        val file = File(context.filesDir, "pdfs/${System.nanoTime()}.pdf").apply { parentFile!!.mkdirs(); writeText(text) }
+        return database.pdfDao().insertDocument(
+            PdfDocumentEntity(
+                title = "From the PC", uriString = file.path, isLocalFile = true, fileSizeBytes = file.length(),
+                pageCount = 1, cloudProjectId = project
+            )
+        )
+    }
+
+    @Test
+    fun aBackupThatIsAlreadyOnThePhone_isLinked_notDownloaded() = runBlocking {
+        drive.put("p1", "%PDF1 the book", lockHash = "lock")
+        addLocal("%PDF1 theother")
+        val id = addLocal("%PDF1 the book")
+        drive.beforeDownload = { throw offline }
+        assertEquals(id, restorer.restore(alice, project("p1")))
+        assertEquals(2, documents().size)
+        val doc = repository.getDocumentById(id)!!
+        assertEquals(listOf("p1", true, "lock"), listOf(doc.cloudProjectId, doc.isLocked, doc.lockHash))
+        assertEquals("strokes", database.pdfDao().getAnnotationsForDocument(id).single().strokesPayload)
+        val row = database.driveBackupDao().find("alice", "p1")!!
+        assertEquals(BackupState.DONE, row.state)
+        assertEquals(fileFingerprint(File(doc.uriString)), row.fingerprint)
+    }
+
+    @Test
+    fun aSameFileThatIsAnothersOrAnotherProjects_isNotTaken() = runBlocking {
+        drive.put("p1", "%PDF1 the book")
+        val linked = addLocal("%PDF1 the book", project = "p2")
+        val bobs = addLocal("%PDF1 the book")
+        database.driveBackupDao().upsert(
+            DriveBackupEntity("bob", unlinkedKey(bobs), bobs, null, null, null, null, BackupState.UNLINKED)
+        )
+        val id = restorer.restore(alice, project("p1"))!!
+        assertTrue(id != linked && id != bobs)
+        assertNull(repository.getDocumentById(bobs)!!.cloudProjectId)
+        assertEquals("p2", repository.getDocumentById(linked)!!.cloudProjectId)
+    }
+
     @Test
     fun onceUnlocked_aRestoredDocumentCanBeShared_asAProtectedCopy() = runBlocking {
         drive.put("p1", "%PDF1 private", lockHash = PdfSecurityAndToolsEngine.hashPassword("secret"))

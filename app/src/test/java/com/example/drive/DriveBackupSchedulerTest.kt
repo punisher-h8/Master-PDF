@@ -176,7 +176,7 @@ class DriveBackupSchedulerTest {
             asked { repository.removeDocumentLock(doc) }
             // It has no project yet: the pass gives it one.
             asked { repository.importSyncedPdf(source, "From the PC", "pc-1", "sha").getOrThrow() }
-            asked { repository.queueDriveDeletion("alice", "p1") }
+            asked { repository.queueDriveDeletion("alice", "p1", BackupState.DELETE) }
             assertEquals(BackupState.DELETE, database.driveBackupDao().find("alice", "p1")!!.state)
         } finally {
             database.close()

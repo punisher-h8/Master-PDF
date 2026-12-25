@@ -19,6 +19,8 @@ class FakeDrive : DriveApi {
     val undeletable = mutableSetOf<String>()
     var afterList: suspend (String?) -> Unit = {}
     var beforeUpload: suspend (String) -> Unit = {}
+    /** The lock that Drive notes, whatever it is told. */
+    var storesLock: (String?) -> String? = { it }
     var beforeDownload: suspend (DriveFile) -> Unit = {}
 
     fun put(projectId: String, text: String, lockHash: String? = null): DriveFile {
@@ -52,7 +54,7 @@ class FakeDrive : DriveApi {
         beforeUpload(projectId)
         down?.let { throw it }
         if (existingId != null && existingId !in files) throw DriveNotFoundException()
-        val made = put(projectId, pdf.file.readText(), lockHash)
+        val made = put(projectId, pdf.file.readText(), storesLock(lockHash))
         if (existingId == null) return made
         val (file, bytes) = files.remove(made.id)!!
         return file.copy(id = existingId).also { files[existingId] = it to bytes }

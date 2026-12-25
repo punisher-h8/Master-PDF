@@ -1,6 +1,7 @@
 package com.example.cloud
 
 import android.content.Context
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppPreferencesRepository
@@ -10,6 +11,10 @@ import com.example.data.NormalizedPoint
 import com.example.data.PdfDocumentEntity
 import com.example.data.PdfRepository
 import com.example.drive.BackupState
+import com.example.drive.DriveAccount
+import com.example.drive.DriveSession
+import com.example.drive.unlinkedKey
+import com.example.sync.ShadowPdfReader
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -19,6 +24,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -32,7 +38,7 @@ import java.io.File
 import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [ShadowPdfReader::class, ShadowPdfReader.ShadowPage::class])
 class CloudDocumentsTest {
 
     @get:Rule
@@ -78,13 +84,105 @@ class CloudDocumentsTest {
     private suspend fun exists(doc: PdfDocumentEntity) = dao.getDocumentById(doc.id) != null
 
     @Test
-    fun deletingADocument_deletesItsProjectAndBackup() = runBlocking {
+    fun deletingADocument_deletesItsProject_onceDriveWasCompared() = runBlocking {
         val doc = add("p1")
         driveDao.confirm("alice", "p1", "f", "drive", "md5", null)
         cloud.deleteDocument("alice", doc)
         assertFalse(exists(doc))
-        assertEquals(BackupState.DELETE, row("p1")!!.state)
+        assertEquals(BackupState.DELETE_DOCUMENT, row("p1")!!.state)
+        // Drive may hold a newer version, and then the project stays.
+        assertTrue("alice" to "p1" in store.projects)
+    }
+
+    @Test
+    fun deletingACopyThatDiffersFromDrive_keepsTheProjectAndTheVersionThere() = runBlocking {
+        val doc = add("p1")
+        driveDao.confirm("alice", "p1", "f", "drive", "md5", null, BackupState.CONFLICT)
+        cloud.deleteDocument("alice", doc)
+        assertFalse(exists(doc))
+        assertNull(row("p1"))
+        assertTrue("alice" to "p1" in store.projects)
+    }
+
+    @Test
+    fun aCloudThatRefuses_neverBreaksADeletion() = runBlocking {
+        val claimed = add("p1")
+        val legacy = add("p2", claim = false, type = "CREATED")
+        store.unreadable += "p2"
+        cloud.deleteDocument("alice", claimed)
+        cloud.deleteDocument("alice", legacy)
+        val project = add("p3")
+        store.down = CloudRefusedException()
+        cloud.deleteProject("alice", "p3")
+        store.down = IOException("offline")
+        cloud.deleteProject("alice", "p4")
+        prefs.clearDriveBackup("alice")
+        val never = add("p5")
+        cloud.deleteDocument("alice", never)
+        assertTrue(listOf(claimed, legacy, project, never).none { exists(it) })
+    }
+
+    @Test
+    fun aDocumentDeletedMeanwhile_isNotLinked_andLeavesNoProject() = runBlocking {
+        val gone = add(null)
+        repository.deleteDocument(gone)
+        cloud.sync("alice", gone)
+        assertTrue(store.saved.isEmpty())
+
+        val doc = add(null)
+        store.onSave = { repository.deleteDocument(doc) }
+        cloud.sync("alice", doc)
         assertTrue(store.projects.isEmpty())
+        assertTrue(driveDao.all("alice").isEmpty())
+
+        val other = add("p1")
+        store.onSave = { repository.deleteDocument(other) }
+        cloud.giveOwnProject("alice", other)
+        assertEquals(setOf("alice" to "p1"), store.projects.keys)
+        assertEquals(listOf("p1"), driveDao.all("alice").map { it.projectId })
+    }
+
+    @Test
+    fun aDocumentThatCouldNotBeLinked_staysItsUsers() = runBlocking {
+        for (failure in listOf(IOException("offline"), CloudRefusedException())) {
+            val doc = add(null)
+            store.down = failure
+            assertTrue(runCatching { cloud.sync("alice", doc) }.isFailure)
+            assertEquals(BackupState.UNLINKED, row(unlinkedKey(doc.id))!!.state)
+            store.down = null
+            store.saved.clear()
+            cloud.sync("bob", doc)
+            assertTrue(store.saved.isEmpty())
+            assertNull(dao.getDocumentById(doc.id)!!.cloudProjectId)
+
+            cloud.sync("alice", doc)
+            val project = dao.getDocumentById(doc.id)!!.cloudProjectId!!
+            assertTrue("alice" to project in store.projects)
+            assertNull(row(unlinkedKey(doc.id)))
+        }
+        // One made as a guest is linked for whoever signs in.
+        val guest = add(null)
+        cloud.sync("bob", guest)
+        assertNotNull(dao.getDocumentById(guest.id)!!.cloudProjectId)
+    }
+
+    @Test
+    fun aDocumentMadeWhileSignedIn_isItsUsers_fromTheStart() = runBlocking {
+        val source = File(context.cacheDir, "source.pdf").apply { writeText("%PDF1 x") }
+        DriveSession.source = { DriveAccount("alice", "alice@example.com") }
+        try {
+            // Neither was linked before the user signed out.
+            val own = repository.importExternalPdf(Uri.fromFile(source)).getOrThrow()
+            val fromPc = repository.importSyncedPdf(source, "t", "pc-1", "sha").getOrThrow()
+            for (doc in listOf(own, fromPc)) {
+                cloud.sync("bob", doc)
+                assertNull(dao.getDocumentById(doc.id)!!.cloudProjectId)
+                repository.deleteDocument(doc)
+                assertNull(row(unlinkedKey(doc.id)))
+            }
+        } finally {
+            DriveSession.source = DriveSession::firebaseAccount
+        }
     }
 
     @Test
@@ -101,8 +199,7 @@ class CloudDocumentsTest {
         assertEquals("md5", row.confirmedMd5)
 
         cloud.deleteDocument("alice", first)
-        assertEquals(BackupState.DELETE, row("p1")!!.state)
-        assertTrue(store.projects.isEmpty())
+        assertEquals(BackupState.DELETE_DOCUMENT, row("p1")!!.state)
     }
 
     @Test
@@ -194,7 +291,7 @@ class CloudDocumentsTest {
         val doc = add("p1")
         driveDao.confirm("alice", "p1", "f", "drive", "md5", null)
         repository.savePageStrokes(doc.id, 0, listOf(InkStroke(listOf(NormalizedPoint(0f, 0f)), 0, 0.01f, isHighlighter = false)))
-        val own = cloud.giveOwnProject("alice", doc)
+        val own = cloud.giveOwnProject("alice", doc)!!
         assertNotEquals("p1", own)
         assertEquals(own, dao.getDocumentById(doc.id)!!.cloudProjectId)
         assertEquals(setOf(0), store.annotations[own]?.keys)

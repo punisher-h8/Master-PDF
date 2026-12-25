@@ -10,7 +10,12 @@ import com.example.cloud.isOwnText
 import com.example.cloud.wasEditedSinceMadeUp
 import com.example.drive.DriveBackupDao
 import com.example.drive.DriveBackupScheduler
+import com.example.drive.BackupState
 import com.example.drive.DriveFile
+import com.example.drive.DriveLocalFileException
+import com.example.drive.DriveSession
+import com.example.drive.LocalPdf
+import com.example.drive.unlinkedKey
 import com.example.drive.fileFingerprint
 import com.example.ocr.PdfArabicOcrEngine
 import com.example.ocr.ocrExtractText
@@ -30,6 +35,7 @@ import com.example.sync.pdfFingerprint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -59,7 +65,15 @@ class PdfRepository(
     fun observeAnnotations(documentId: Long): Flow<List<PdfAnnotationEntity>> = dao.observeAnnotationsForDocument(documentId)
 
     private suspend fun insertDocument(entity: PdfDocumentEntity): Long =
-        dao.insertDocument(entity).also { PcSyncScheduler.requestSoon(context) }
+        dao.insertDocument(entity).also {
+            keepForUser(it)
+            PcSyncScheduler.requestSoon(context)
+        }
+
+    /** The library is shared: what a signed-in user adds must not end up in the account of the next one. */
+    private suspend fun keepForUser(documentId: Long) {
+        DriveSession.current()?.let { driveDao.keepFor(it.uid, documentId) }
+    }
 
     /**
      * Remembers an image just saved to the gallery for the PC. Without a paired PC nothing is recorded.
@@ -188,7 +202,10 @@ class PdfRepository(
             val fingerprint = pdfFingerprint(stored, title, emptyList(), locked = false)
             // A cancellation must not delete the file of a document that is already in the library.
             val id = withContext(NonCancellable) {
-                syncDao.insertFromPc(entity, fingerprint, pcFileId, sha256).also { added = true }
+                syncDao.insertFromPc(entity, fingerprint, pcFileId, sha256).also {
+                    added = true
+                    keepForUser(it)
+                }
             }
             DriveBackupScheduler.requestSoon(context)
             Result.success(entity.copy(id = id))
@@ -303,9 +320,9 @@ class PdfRepository(
         DriveBackupScheduler.requestSoon(context)
     }
 
-    /** Has the Drive file of a deleted project deleted too, later if there is no connection now. */
-    suspend fun queueDriveDeletion(uid: String, projectId: String) = withContext(Dispatchers.IO) {
-        driveDao.queueDeletion(uid, projectId)
+    /** Has the next backup pass delete a project: [state] says under which condition. */
+    suspend fun queueDriveDeletion(uid: String, projectId: String, state: BackupState) = withContext(Dispatchers.IO) {
+        driveDao.queueDeletion(uid, projectId, state)
         DriveBackupScheduler.requestSoon(context)
     }
 
@@ -337,7 +354,10 @@ class PdfRepository(
                 val (madeUp, real) = dao.getDocumentsByCloudId(project.id)
                     .partition { it.isFakeTextPdf(project.sourceType, it.id == linked) }
                 val (edited, untouched) = madeUp
-                    .partition { it.wasEditedSinceMadeUp(project.editableBody, File(it.uriString).lastModified()) }
+                    .partition {
+                        it.wasEditedSinceMadeUp(project.editableBody, File(it.uriString).lastModified()) ||
+                            driveDao.keptFor(unlinkedKey(it.id)).isNotEmpty()
+                    }
                 val old = real.firstOrNull() ?: untouched.firstOrNull()
                 val lockHash = old?.lockHash?.takeIf { old.isLocked } ?: backup.lockHash
                 val entity = (old ?: PdfDocumentEntity(
@@ -386,6 +406,37 @@ class PdfRepository(
                 }
             }
         }
+
+    /**
+     * Makes a document that already holds just what [backup] holds the one of [project], instead of adding a
+     * second copy. The PC may have sent it first. Returns its id, or null if there is none that is free.
+     */
+    suspend fun linkIdentical(project: CloudPdfProject, uid: String, backup: DriveFile): Long? = withContext(Dispatchers.IO) {
+        val same = dao.getLocalDocuments().firstOrNull { doc ->
+            val file = File(doc.uriString)
+            // Cheap first: hardly any file has the same size.
+            if (doc.cloudProjectId != null || file.length() != backup.size) return@firstOrNull false
+            if (driveDao.keptFor(unlinkedKey(doc.id)).any { it != uid }) return@firstOrNull false
+            try {
+                val pdf = LocalPdf.read(file) { ensureActive() }
+                backup.holds(pdf) && (backup.sha256 == null || backup.sha256 == pdf.sha256)
+            } catch (e: DriveLocalFileException) {
+                false
+            }
+        } ?: return@withContext null
+        val (edited, untouched) = dao.getDocumentsByCloudId(project.id)
+            .partition { it.wasEditedSinceMadeUp(project.editableBody, File(it.uriString).lastModified()) }
+        val lockHash = same.lockHash?.takeIf { same.isLocked } ?: backup.lockHash
+        val linked = same.copy(cloudProjectId = project.id, isLocked = lockHash != null, lockHash = lockHash)
+        withContext(NonCancellable) {
+            val id = driveDao.linkRestored(
+                uid, project.id, linked, fileFingerprint(File(same.uriString)), backup, (edited + untouched).map { it.id }
+            ) ?: return@withContext null
+            untouched.forEach { deleteDocument(it) }
+            if (dao.getAnnotationsForDocument(id).isEmpty()) restoreAnnotationsForProject(id, project)
+            id
+        }
+    }
 
     /**
      * Makes the PDF of a project again from the text it was written with in the app. Null for anything else:
@@ -1020,6 +1071,7 @@ class PdfRepository(
 
     suspend fun deleteDocument(doc: PdfDocumentEntity) = withContext(Dispatchers.IO) {
         dao.deleteDocumentById(doc.id)
+        driveDao.forgetKept(unlinkedKey(doc.id))
         if (doc.isLocalFile) runCatching { File(doc.uriString).delete() }
         doc.thumbnailPath?.let { path -> runCatching { File(path).delete() } }
         doc.protectedExportPath?.let { path -> runCatching { File(path).delete() } }
