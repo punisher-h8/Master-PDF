@@ -57,7 +57,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -127,6 +129,8 @@ fun QuickCameraScreen(
     var sheetMessage by remember { mutableStateOf<String?>(null) }
     var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
     var cameraDeniedBanner by remember { mutableStateOf(false) }
+    val importScope = rememberCoroutineScope()
+    var importingCount by remember { mutableIntStateOf(0) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -134,16 +138,27 @@ fun QuickCameraScreen(
         val uri = pendingCaptureUri
         pendingCaptureUri = null
         if (success && uri != null) {
-            val newShot = ScannedPageItem(
-                id = UUID.randomUUID().toString(),
-                uri = uri,
-                rotationDegrees = 0,
-                filterMode = selectedPreset.defaultFilter,
-                filterIntensityPercent = defaultIntensity,
-                sharpenPercent = defaultSharpen
-            )
-            capturedPages = capturedPages + newShot
-            activeIndex = capturedPages.lastIndex
+            val filter = selectedPreset.defaultFilter
+            val intensity = defaultIntensity
+            val sharpen = defaultSharpen
+            importScope.launch {
+                importingCount++
+                try {
+                    val upright = PdfEngine.normalizeImportedImage(context, uri)
+                    val newShot = ScannedPageItem(
+                        id = UUID.randomUUID().toString(),
+                        uri = upright,
+                        rotationDegrees = 0,
+                        filterMode = filter,
+                        filterIntensityPercent = intensity,
+                        sharpenPercent = sharpen
+                    )
+                    capturedPages = capturedPages + newShot
+                    activeIndex = capturedPages.lastIndex
+                } finally {
+                    importingCount--
+                }
+            }
         }
     }
 
@@ -168,18 +183,28 @@ fun QuickCameraScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val added = uris.map { uri ->
-                ScannedPageItem(
-                    id = UUID.randomUUID().toString(),
-                    uri = uri,
-                    rotationDegrees = 0,
-                    filterMode = selectedPreset.defaultFilter,
-                    filterIntensityPercent = defaultIntensity,
-                    sharpenPercent = defaultSharpen
-                )
+            val filter = selectedPreset.defaultFilter
+            val intensity = defaultIntensity
+            val sharpen = defaultSharpen
+            importScope.launch {
+                importingCount++
+                try {
+                    val added = uris.map { uri ->
+                        ScannedPageItem(
+                            id = UUID.randomUUID().toString(),
+                            uri = PdfEngine.normalizeImportedImage(context, uri),
+                            rotationDegrees = 0,
+                            filterMode = filter,
+                            filterIntensityPercent = intensity,
+                            sharpenPercent = sharpen
+                        )
+                    }
+                    capturedPages = capturedPages + added
+                    activeIndex = capturedPages.lastIndex
+                } finally {
+                    importingCount--
+                }
             }
-            capturedPages = capturedPages + added
-            activeIndex = capturedPages.lastIndex
         }
     }
 
@@ -282,6 +307,19 @@ fun QuickCameraScreen(
                         label = { Text(label) },
                         modifier = Modifier.testTag("camera_mode_${preset.name.lowercase()}")
                     )
+                }
+            }
+        }
+
+        if (importingCount > 0) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("camera_import_progress"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                 }
             }
         }

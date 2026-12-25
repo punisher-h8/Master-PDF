@@ -15,6 +15,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import com.example.data.EditablePageSpec
 import com.example.data.ExportImageFormat
@@ -98,6 +100,99 @@ object PdfEngine {
         val file = File(dir, "scan_${System.currentTimeMillis()}.jpg")
         val authority = "${context.packageName}.fileprovider"
         return FileProvider.getUriForFile(context, authority, file)
+    }
+
+    private const val IMPORT_MAX_SIDE = 3600
+
+    /**
+     * Makes an image that enters the scanner upright once, so the preview (Coil honours EXIF)
+     * and the export (BitmapFactory ignores it) agree. Returns [uri] itself when nothing needs
+     * doing or on any failure; otherwise an EXIF-free JPEG in cacheDir/scan_imports.
+     */
+    suspend fun normalizeImportedImage(
+        context: Context,
+        uri: Uri,
+        uriForFile: (File) -> Uri = {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
+        }
+    ): Uri = withContext(Dispatchers.IO) {
+        var result = uri
+        try {
+            val resolver = context.contentResolver
+            val orientation = resolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return@withContext uri
+            val longest = max(srcW, srcH)
+            val needsRotation = orientation in 2..8
+            if (!needsRotation && longest <= IMPORT_MAX_SIDE) return@withContext uri
+
+            var sample = 1
+            while (longest / (sample * 2) >= IMPORT_MAX_SIDE) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = resolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            } ?: return@withContext uri
+            val scale = min(1f, IMPORT_MAX_SIDE.toFloat() / max(decoded.width, decoded.height))
+            val upright = uprightMatrixBitmap(decoded, orientation, scale)
+            if (upright !== decoded) decoded.recycle()
+
+            val dir = File(context.cacheDir, "scan_imports").apply { if (!exists()) mkdirs() }
+            val name = UUID.randomUUID().toString()
+            val tmp = File(dir, "$name.tmp")
+            val target = File(dir, "$name.jpg")
+            try {
+                FileOutputStream(tmp).use { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            } finally {
+                upright.recycle()
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                return@withContext uri
+            }
+            result = uriForFile(target)
+        } catch (_: Exception) {
+            result = uri
+        } catch (_: OutOfMemoryError) {
+            result = uri
+        }
+        result
+    }
+
+    /** Rotates and/or mirrors [source] so it is upright for an EXIF orientation 1..8. */
+    internal fun uprightFromExif(source: Bitmap, exifOrientation: Int): Bitmap =
+        uprightMatrixBitmap(source, exifOrientation, 1f)
+
+    private fun uprightMatrixBitmap(source: Bitmap, exifOrientation: Int, scale: Float): Bitmap {
+        val m = Matrix()
+        when (exifOrientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.setRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.setRotate(-90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(270f)
+        }
+        if (scale < 1f) m.postScale(scale, scale)
+        if (m.isIdentity) return source
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, m, true)
     }
 
     fun openFileDescriptor(

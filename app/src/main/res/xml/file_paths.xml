@@ -16,6 +16,9 @@
         name="camera_scans"
         path="camera_scans/" />
     <cache-path
+        name="scan_imports"
+        path="scan_imports/" />
+    <cache-path
         name="exported_images"
         path="exported_images/" />
 </paths>

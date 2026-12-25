@@ -61,7 +61,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,6 +112,8 @@ fun DocumentScannerScreen(
     var sheetMessage by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var cameraDeniedBanner by remember { mutableStateOf(false) }
+    val importScope = rememberCoroutineScope()
+    var importingCount by remember { mutableIntStateOf(0) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -117,16 +121,27 @@ fun DocumentScannerScreen(
         val uri = pendingCameraUri
         pendingCameraUri = null
         if (success && uri != null) {
-            val newItem = ScannedPageItem(
-                id = UUID.randomUUID().toString(),
-                uri = uri,
-                rotationDegrees = 0,
-                filterMode = defaultFilter,
-                filterIntensityPercent = defaultIntensity,
-                sharpenPercent = defaultSharpen
-            )
-            scannedPages = scannedPages + newItem
-            activePageIndex = scannedPages.lastIndex
+            val filter = defaultFilter
+            val intensity = defaultIntensity
+            val sharpen = defaultSharpen
+            importScope.launch {
+                importingCount++
+                try {
+                    val upright = PdfEngine.normalizeImportedImage(context, uri)
+                    val newItem = ScannedPageItem(
+                        id = UUID.randomUUID().toString(),
+                        uri = upright,
+                        rotationDegrees = 0,
+                        filterMode = filter,
+                        filterIntensityPercent = intensity,
+                        sharpenPercent = sharpen
+                    )
+                    scannedPages = scannedPages + newItem
+                    activePageIndex = scannedPages.lastIndex
+                } finally {
+                    importingCount--
+                }
+            }
         }
     }
 
@@ -151,18 +166,28 @@ fun DocumentScannerScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val added = uris.map { uri ->
-                ScannedPageItem(
-                    id = UUID.randomUUID().toString(),
-                    uri = uri,
-                    rotationDegrees = 0,
-                    filterMode = defaultFilter,
-                    filterIntensityPercent = defaultIntensity,
-                    sharpenPercent = defaultSharpen
-                )
+            val filter = defaultFilter
+            val intensity = defaultIntensity
+            val sharpen = defaultSharpen
+            importScope.launch {
+                importingCount++
+                try {
+                    val added = uris.map { uri ->
+                        ScannedPageItem(
+                            id = UUID.randomUUID().toString(),
+                            uri = PdfEngine.normalizeImportedImage(context, uri),
+                            rotationDegrees = 0,
+                            filterMode = filter,
+                            filterIntensityPercent = intensity,
+                            sharpenPercent = sharpen
+                        )
+                    }
+                    scannedPages = scannedPages + added
+                    activePageIndex = scannedPages.lastIndex
+                } finally {
+                    importingCount--
+                }
             }
-            scannedPages = scannedPages + added
-            activePageIndex = scannedPages.lastIndex
         }
     }
 
@@ -258,6 +283,19 @@ fun DocumentScannerScreen(
                         Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text(strings.scannerGalleryBtn, maxLines = 1)
+                    }
+                }
+            }
+
+            if (importingCount > 0) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scanner_import_progress"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                     }
                 }
             }
