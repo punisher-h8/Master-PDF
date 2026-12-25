@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="MasterPdfSync.Core.Tests" />
+    <InternalsVisibleTo Include="MasterPdfSync.App.Tests" />
   </ItemGroup>
 
 </Project>

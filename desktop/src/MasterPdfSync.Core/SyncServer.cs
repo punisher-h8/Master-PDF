@@ -27,6 +27,9 @@ public record SyncServices(DeviceStore Devices, PairingService Pairing, FileStor
     public Action<IPEndPoint>? Reached { get; init; }
 }
 
+/// <summary>None of the ports the server may use could be bound.</summary>
+public class NoFreePortException(Exception cause) : IOException(cause.Message, cause);
+
 /// <summary>The HTTPS API the phones talk to. Nothing about a request is logged.</summary>
 public partial class SyncServer
 {
@@ -89,7 +92,8 @@ public partial class SyncServer
             catch (Exception e)
             {
                 await app.DisposeAsync().ConfigureAwait(false);
-                if (port == LastPort || e is not (IOException or SocketException)) throw;
+                if (e is not (IOException or SocketException)) throw;
+                if (port == LastPort) throw new NoFreePortException(e);
             }
         }
     }

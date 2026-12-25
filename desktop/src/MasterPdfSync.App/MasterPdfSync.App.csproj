@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>Master-PDF-Sync</AssemblyName>
+    <NoWarn>$(NoWarn);WFO1000</NoWarn> <!-- About the form designer, which is not used. -->
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <!-- A smaller download; only a single-file publish can be compressed. -->
@@ -19,6 +20,10 @@
 
   <ItemGroup>
     <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MasterPdfSync.App.Tests" />
   </ItemGroup>
 
   <ItemGroup>

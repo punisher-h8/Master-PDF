@@ -5,7 +5,10 @@ namespace MasterPdfSync.Core;
 public enum SyncState { Starting, Running, Paused, FolderMissing, Failed, ChangingFolder }
 
 /// <summary>A transfer for display. FullPath is null if the file is gone.</summary>
-public record RecentItem(string Name, bool Arrived, string PhoneName, DateTimeOffset When, string? FullPath);
+public record RecentItem(string Name, bool Arrived, string PhoneName, DateTimeOffset When, string? FullPath)
+{
+    internal RecentTransfer? Transfer { get; init; }
+}
 
 /// <summary>The folder cannot be used, for the reason in the check.</summary>
 public class FolderRefusedException(FolderCheck check) : IOException($"Refused: {check.Problem}")
@@ -124,15 +127,22 @@ public sealed class SyncHost
     });
 
     /// <summary>The last transfers, newest first. Looks at the files, so not for the UI thread.</summary>
-    public IReadOnlyList<RecentItem> RecentItems()
+    public IReadOnlyList<RecentItem> RecentItems() => _recent.All().Select(t =>
     {
-        var session = _session;
-        return _recent.All().Select(t =>
+        var path = Locate(t);
+        return new RecentItem(Path.GetFileName(path ?? t.RelativePath), t.Arrived, t.PhoneName, t.When, path)
         {
-            var path = session is null ? null : RecentFiles.Locate(t, session.Registry, session.Paths);
-            return new RecentItem(Path.GetFileName(path ?? t.RelativePath), t.Arrived, t.PhoneName, t.When, path);
-        }).ToList();
-    }
+            Transfer = t,
+        };
+    }).ToList();
+
+    /// <summary>
+    /// Where the file is at this moment, for opening it. Null if it is gone or is not one that may be opened.
+    /// </summary>
+    public string? Locate(RecentItem item) => item.Transfer is { } transfer ? Locate(transfer) : null;
+
+    private string? Locate(RecentTransfer transfer) =>
+        _session is { } session ? RecentFiles.Locate(transfer, session.Registry, session.Paths) : null;
 
     /// <summary>Copies PDFs into the files folder.</summary>
     /// <param name="progress">Told how much is done, from 0 to 1.</param>
