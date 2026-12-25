@@ -386,6 +386,11 @@ class PcSyncEngine internal constructor(
                 }
                 return
             }
+            // It may have come back from the backup in Drive.
+            content.documentWith(file.size, sha)?.let { same ->
+                syncDao.linkToPc(same.id, content.fingerprintOf(same), file.fileId, sha)
+                return
+            }
         } else {
             // Deleted on the phone: it stays deleted.
             if (doc == null) return

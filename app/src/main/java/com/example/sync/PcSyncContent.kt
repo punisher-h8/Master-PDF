@@ -90,11 +90,21 @@ internal class PcSyncContent(
         return documents + images
     }
 
-    /** The fingerprint of a document that is not locked, as [items] gives it. */
+    /** The document whose file is just this. Only files of the same size are read. */
+    suspend fun documentWith(size: Long, sha256: String): PdfDocumentEntity? = dao.getLocalDocuments().firstOrNull {
+        val file = File(it.uriString)
+        try {
+            file.length() == size && sha256Hex(file).equals(sha256, ignoreCase = true)
+        } catch (e: IOException) {
+            false // Gone meanwhile.
+        }
+    }
+
+    /** The fingerprint of a document, as [items] gives it. */
     suspend fun fingerprintOf(doc: PdfDocumentEntity): String {
         val annotations = dao.getAnnotationsForDocument(doc.id)
             .map { AnnotationStamp(it.documentId, it.pageIndex, it.updatedAt) }
-        return pdfFingerprint(File(doc.uriString), doc.title, annotations, locked = false)
+        return pdfFingerprint(File(doc.uriString), doc.title, annotations, doc.isLocked)
     }
 
     /** Whether an item that [items] left out was deleted, not just out of reach for the moment. */

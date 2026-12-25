@@ -41,9 +41,15 @@ interface SyncDao {
     @Transaction
     suspend fun insertFromPc(document: PdfDocumentEntity, fingerprint: String, pcFileId: String, sha256: String): Long {
         val id = insertDocument(document)
-        edit("PDF", id.toString()) { it.copy(state = "FROM_PC", fingerprint = fingerprint, sentSha256 = sha256) }
-        edit("PC_PDF", pcFileId) { it.copy(state = "SYNCED", sentSha256 = sha256, linkedDocId = id) }
+        linkToPc(id, fingerprint, pcFileId, sha256)
         return id
+    }
+
+    /** Notes that a document on the phone and a file of the PC are the same. */
+    @Transaction
+    suspend fun linkToPc(documentId: Long, fingerprint: String, pcFileId: String, sha256: String) {
+        edit("PDF", documentId.toString()) { it.copy(state = "FROM_PC", fingerprint = fingerprint, sentSha256 = sha256) }
+        edit("PC_PDF", pcFileId) { it.copy(state = "SYNCED", sentSha256 = sha256, linkedDocId = documentId) }
     }
 
     @Query("DELETE FROM sync_items WHERE id = :id")

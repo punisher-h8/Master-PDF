@@ -495,6 +495,42 @@ class PcSyncEngineContentTest {
     }
 
     @Test
+    fun aPcFileThatIsAlreadyOnThePhone_isLinked_notImportedAgain() = runBlocking {
+        // Restored from Drive, for example. Another document only has the same size.
+        val doc = addDocument("Book", "%PDF1 the book")
+        addDocument("Other", "%PDF1 theother")
+        pc.put("f1", "Book.pdf", "%PDF1 the book")
+        assertEquals(0, engine.runOnce().downloaded)
+        assertTrue(pc.downloads.isEmpty())
+        assertEquals(2, documents().size)
+        assertEquals(doc.id, syncDao.find("PC_PDF", "f1")!!.linkedDocId)
+        // It is the PC's by now, so it is not sent back, and a new version replaces it.
+        pc.uploads.clear()
+        engine.runOnce()
+        assertTrue(pc.uploads.isEmpty())
+        pc.put("f1", "Book.pdf", "%PDF2 second edition")
+        engine.runOnce()
+        assertEquals(2, documents().size)
+        assertEquals("%PDF2 second edition", File(dao.getDocumentById(doc.id)!!.uriString).readText())
+
+        // Deleted on the phone, it does not come back, whatever else is there.
+        repository.deleteDocument(dao.getDocumentById(doc.id)!!)
+        engine.runOnce()
+        assertEquals(listOf("Other"), documents().map { it.title })
+    }
+
+    @Test
+    fun aPcFileThatIsALockedDocumentHere_getsNoOpenCopyBesideIt() = runBlocking {
+        val doc = addDocument("Secret", "%PDF1 secret")
+        lock(doc, null)
+        pc.put("f1", "Secret.pdf", "%PDF1 secret")
+        engine.runOnce()
+        assertEquals(listOf(doc.id), documents().map { it.id })
+        assertEquals(doc.id, syncDao.find("PC_PDF", "f1")!!.linkedDocId)
+        assertTrue(pc.uploads.isEmpty())
+    }
+
+    @Test
     fun pcFile_deletedOnThePhone_staysDeleted() = runBlocking {
         pc.put("f1", "Book.pdf", "%PDF1 book")
         engine.runOnce()
