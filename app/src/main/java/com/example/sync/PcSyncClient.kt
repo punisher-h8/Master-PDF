@@ -51,6 +51,9 @@ private const val READ_TIMEOUT_MS = 60_000
 /** A status answer needs no work on the PC, unlike a transfer that it hashes and stores. */
 internal const val STATUS_READ_TIMEOUT_MS = 3_000
 
+/** The PC holds a request for changes for up to 25 seconds. */
+private const val CHANGES_READ_TIMEOUT_MS = 35_000
+
 /** Makes the unconnected connection for a URL, pinned fingerprint and network. */
 internal typealias Connector = (URL, String, Network?) -> HttpsURLConnection
 
@@ -95,7 +98,7 @@ class PcSyncClient internal constructor(
     private val connectTimeoutMs: Int,
     private val readTimeoutMs: Int,
     private val connector: Connector = ::pinnedConnection
-) : PcSyncApi {
+) : PcSyncApi, PcChangesApi {
     constructor(link: PcLink, endpoint: PcEndpoint, context: Context? = null) :
         this(link, endpoint, context, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
 
@@ -113,6 +116,18 @@ class PcSyncClient internal constructor(
         }
     } catch (e: IOException) {
         PcStatus.UNREACHABLE
+    }
+
+    override suspend fun changes(since: Long?): ChangesAnswer = request(
+        "GET", if (since == null) "/v1/changes" else "/v1/changes?since=$since",
+        configure = { readTimeout = CHANGES_READ_TIMEOUT_MS }
+    ) { connection ->
+        when (val code = connection.responseCode) {
+            200 -> ChangesAnswer.Version(json { JSONObject(connection.text()).getLong("version") })
+            401 -> ChangesAnswer.Unauthorized
+            404 -> ChangesAnswer.NotSupported
+            else -> throw IOException("HTTP $code")
+        }
     }
 
     override suspend fun upload(kind: String, itemKey: String, title: String, sha256: String, file: File): UploadResult {

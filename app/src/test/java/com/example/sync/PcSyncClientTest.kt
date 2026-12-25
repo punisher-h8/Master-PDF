@@ -362,4 +362,77 @@ class PcSyncClientTest {
             release.countDown()
         }
     }
+
+    @Test
+    fun changes_asksWithAndWithoutAVersion() = runBlocking {
+        answer(200, """{"version":9223372036854775000}""")
+        assertEquals(ChangesAnswer.Version(9223372036854775000L), client.changes(null))
+        assertEquals("/v1/changes", server.requests.last().path)
+        assertEquals("Bearer test-token", server.requests.last().header("Authorization"))
+        answer(200, """{"version":8}""")
+        assertEquals(ChangesAnswer.Version(8), client.changes(7))
+        assertEquals("/v1/changes?since=7", server.requests.last().path)
+    }
+
+    @Test
+    fun changes_tellsAnOlderPcAndARemovedLink_fromAFailure() = runBlocking {
+        answer(404)
+        assertEquals(ChangesAnswer.NotSupported, client.changes(7))
+        answer(401)
+        assertEquals(ChangesAnswer.Unauthorized, client.changes(7))
+        for ((status, body) in listOf(500 to "", 200 to "not json", 200 to "{}")) {
+            answer(status, body)
+            assertThrows(IOException::class.java) { runBlocking { client.changes(7) } }
+        }
+        Unit
+    }
+
+    @Test
+    fun changes_waitsLongerThanThePcHoldsTheRequest() = runBlocking {
+        var timeout = 0
+        val client = fakeClient { url, _ ->
+            object : HttpsURLConnection(url) {
+                override fun connect() = Unit
+                override fun getResponseCode(): Int {
+                    timeout = readTimeout
+                    return 404
+                }
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+                override fun getCipherSuite() = ""
+                override fun getLocalCertificates(): Array<Certificate>? = null
+                override fun getServerCertificates(): Array<Certificate> = emptyArray()
+            }
+        }
+        client.changes(1)
+        assertEquals(35_000, timeout)
+    }
+
+    @Test
+    fun changes_cancelled_endsAtOnce() = runBlocking {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.handler = { exchange, _ ->
+            arrived.countDown()
+            release.await(30, TimeUnit.SECONDS)
+            exchange.close()
+        }
+        try {
+            val job = launch(Dispatchers.IO) { client.changes(1) }
+            assertTrue(arrived.await(10, TimeUnit.SECONDS))
+            delay(200)
+            val started = System.nanoTime()
+            job.cancelAndJoin()
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5))
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun changes_sendsNoTokenToAnotherCertificate() = runBlocking {
+        val other = PcSyncClient(server.link("0".repeat(64)), PcEndpoint("127.0.0.1", server.port))
+        assertThrows(IOException::class.java) { runBlocking { other.changes(null) } }
+        assertTrue(server.requests.isEmpty())
+    }
 }

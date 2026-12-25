@@ -10,13 +10,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.ai.configureAppCheck
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PdfRepository
+import com.example.sync.PcChangeWaiter
 import com.example.sync.PcSyncScheduler
 import com.example.ui.MasterPdfRoot
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import kotlinx.coroutines.launch
 
 // FragmentActivity (not plain ComponentActivity) is required to host a BiometricPrompt
 // for the app-lock feature; it still supports Compose's setContent like any ComponentActivity.
@@ -35,6 +40,10 @@ class MainActivity : FragmentActivity() {
         val database = FolioDatabase.getInstance(applicationContext)
         val pdfRepository = PdfRepository(applicationContext, database.pdfDao())
         val preferencesRepository = AppPreferencesRepository(applicationContext)
+
+        // New files on the linked PC arrive at once, while the app is in the foreground only.
+        val waiter = PcChangeWaiter.shared(applicationContext)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { waiter.run() } }
 
         setContent {
             MasterPdfRoot(
