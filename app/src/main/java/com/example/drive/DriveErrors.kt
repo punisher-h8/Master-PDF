@@ -34,6 +34,9 @@ class DriveChecksumException : DriveException("Checksum mismatch")
 /** The file on the phone changed or went away while it was being read. */
 class DriveLocalFileException : DriveException("Local file not readable")
 
+/** The file was replaced since it was read: what is known about it is of the old one. */
+class DriveFileChangedException : DriveException("Local file changed")
+
 /** The phone has no room for the file. */
 class DriveNoSpaceException : DriveException("No space on the phone")
 

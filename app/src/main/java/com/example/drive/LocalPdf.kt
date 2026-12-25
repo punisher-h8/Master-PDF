@@ -19,13 +19,19 @@ private val PROJECT_ID = Regex("[a-zA-Z0-9_\\-]{1,128}")
 internal fun isProjectId(id: String?) = id != null && PROJECT_ID.matches(id)
 
 /** A PDF on the phone with the checksums it had when it was read. */
-class LocalPdf internal constructor(val file: File, val size: Long, val md5: String, val sha256: String) {
+class LocalPdf internal constructor(
+    val file: File, val size: Long, val md5: String, val sha256: String, internal val fingerprint: String
+) {
+    /** Whether the file is no longer the one that was read. */
+    internal fun isReplaced() = fileFingerprint(file) != fingerprint
+
     companion object {
         /** [checkpoint] is called again and again, and may throw to end the reading. */
         fun read(file: File, checkpoint: () -> Unit = {}): LocalPdf {
             val md5 = MessageDigest.getInstance("MD5")
             val sha256 = MessageDigest.getInstance("SHA-256")
             var size = 0L
+            val fingerprint = fileFingerprint(file)
             try {
                 file.inputStream().use { input ->
                     val buffer = ByteArray(64 * 1024)
@@ -41,7 +47,7 @@ class LocalPdf internal constructor(val file: File, val size: Long, val md5: Str
             } catch (e: IOException) {
                 throw DriveLocalFileException()
             }
-            return LocalPdf(file, size, md5.digest().toHex(), sha256.digest().toHex())
+            return LocalPdf(file, size, md5.digest().toHex(), sha256.digest().toHex(), fingerprint)
         }
     }
 }

@@ -137,6 +137,30 @@ class DriveClientTest {
     }
 
     @Test
+    fun aFileReplacedBetweenTwoTries_isNeverMixedWithTheOldOne() {
+        val old = drive.put("proj_1.pdf", "%PDF1 before")
+        val source = file("%PDF1 0123456789")
+        val sessions = UploadSessions()
+        drive.dropAfter(4)
+        val replace: suspend (Long) -> Unit = {
+            source.writeText("%PDF1 abcdefghij")
+            source.setLastModified(source.lastModified() + 5_000)
+        }
+        val pdf = pdfOf(source)
+        assertFails<DriveFileChangedException> {
+            drive.client(authorizer, sessions = sessions, wait = replace).upload(old.id, "proj_1", pdf)
+        }
+        assertEquals("%PDF1 before", old.bytes.decodeToString())
+        // Changed before the first byte: nothing is sent.
+        val puts = drive.count("PUT", "/upload/")
+        assertFails<DriveFileChangedException> { drive.client(authorizer, sessions = sessions).upload(old.id, "proj_1", pdf) }
+        assertEquals(puts, drive.count("PUT", "/upload/"))
+        // The new content starts a session of its own.
+        runBlocking { drive.client(authorizer, sessions = sessions).upload(old.id, "proj_1", pdfOf(source)) }
+        assertEquals("%PDF1 abcdefghij", old.bytes.decodeToString())
+    }
+
+    @Test
     fun anExpiredSession_startsAgain() = runBlocking {
         var first = true
         drive.intercept = { exchange, request ->

@@ -211,6 +211,11 @@ class DriveClient internal constructor(
         var refusedToken = false
         while (true) {
             currentCoroutineContext().ensureActive()
+            // What was sent is of the file as it was read. The rest must not come from another one.
+            if (pdf.isReplaced()) {
+                sessions.remove(key)
+                throw DriveFileChangedException()
+            }
             if (session == null) {
                 session = startSession(existingId, projectId, pdf, lockHash)
                 sessions[key] = session
@@ -330,6 +335,8 @@ class DriveClient internal constructor(
             throw DriveLocalFileException()
         }
         source.use {
+            // Once it is open, a file that takes its place no longer matters.
+            if (pdf.isReplaced()) throw DriveFileChangedException()
             val buffer = ByteArray(64 * 1024)
             var remaining = pdf.size - offset
             while (remaining > 0) {
@@ -402,8 +409,8 @@ class DriveClient internal constructor(
             if (send != null) {
                 try {
                     connection.outputStream.use { send(it) }
-                } catch (e: DriveLocalFileException) {
-                    throw e
+                } catch (e: DriveException) {
+                    throw e // Of the file on the phone.
                 } catch (e: IOException) {
                     // Drive may refuse before it has read the body.
                     ensureActive()
