@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
+import android.view.View.MeasureSpec
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertContentDescriptionEquals
@@ -22,6 +23,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppLanguage
 import com.example.data.AppearanceSettings
@@ -41,6 +45,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.io.FileOutputStream
 
@@ -219,6 +224,48 @@ class CropPageDialogTest {
         compose.onNodeWithTag("crop_cancel").performClick()
         assertEquals(1, dismissed)
     }
+
+    /**
+     * As on a phone: the system makes the dialog's window smaller than the screen ([shorterBy],
+     * the bars it keeps free) or lets it lie under the bars and reports them ([bars]).
+     */
+    private fun checkButtonsAreReachable(shorterBy: Int = 0, bars: Insets = Insets.NONE) {
+        show(square)
+        val decor = ShadowDialog.getLatestDialog().window!!.decorView
+        val height = decor.height - shorterBy
+        compose.runOnUiThread {
+            ViewCompat.dispatchApplyWindowInsets(
+                decor, WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.systemBars(), bars).build()
+            )
+            decor.measure(
+                MeasureSpec.makeMeasureSpec(decor.width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
+            )
+            decor.layout(0, 0, decor.width, height)
+        }
+        for (tag in listOf("crop_apply", "crop_cancel", "crop_auto", "crop_reset", "crop_handle_tl", "crop_handle_br")) {
+            val node = compose.onNodeWithTag(tag).assertIsDisplayed().assertHeightIsAtLeast(48.dp).fetchSemanticsNode()
+            val top = node.positionInRoot.y
+            val bottom = top + node.size.height // not clipped, unlike boundsInRoot
+            assertTrue("$tag $top..$bottom in a window of $height", top >= bars.top && bottom <= height - bars.bottom)
+            assertTrue(tag, node.positionInRoot.x >= 0f && node.positionInRoot.x + node.size.width <= decor.width)
+        }
+        val apply = compose.onNodeWithTag("crop_apply").fetchSemanticsNode().positionInRoot
+        val auto = compose.onNodeWithTag("crop_auto").fetchSemanticsNode().positionInRoot
+        assertTrue("Apply comes first", apply.y < auto.y || (apply.y == auto.y && apply.x > auto.x)) // Arabic
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun buttons_fitAWindowBetweenTheSystemBars() = checkButtonsAreReachable(shorterBy = 80)
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun buttons_stayAboveTheNavigationBar() = checkButtonsAreReachable(bars = Insets.of(0, 32, 0, 48))
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land")
+    fun buttons_fitInLandscape() = checkButtonsAreReachable(shorterBy = 72)
 
     @Test
     fun cancel_changesNothing() {

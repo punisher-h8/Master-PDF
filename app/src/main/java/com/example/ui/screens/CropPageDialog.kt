@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +60,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -67,6 +70,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.example.data.CropPoint
 import com.example.data.CropQuad
 import com.example.data.ScannedPageItem
@@ -131,8 +135,15 @@ fun CropPageDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        // Not usePlatformDefaultWidth = false: Compose then sizes the content from the screen, not
+        // from the window. The system keeps a dialog's window between the system bars, so the
+        // bottom buttons ended up below its edge.
+        properties = DialogProperties(usePlatformDefaultWidth = true, decorFitsSystemWindows = false)
     ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        }
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
@@ -184,44 +195,68 @@ fun CropPageDialog(
                         else -> CircularProgressIndicator()
                     }
                 }
-                ButtonRow {
-                    FilledTonalButton(
-                        enabled = image != null,
-                        onClick = { quad = image?.suggestion },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_auto")
-                    ) { Text(strings.scanCropAuto()) }
-                    FilledTonalButton(
-                        enabled = image != null,
-                        onClick = { quad = null },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_reset")
-                    ) { Text(strings.scanCropReset()) }
-                }
-                ButtonRow {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_cancel")
-                    ) { Text(strings.cancel) }
-                    Button(
-                        enabled = image != null && quad?.isUsable() != false,
-                        // The whole image is the same as no crop.
-                        onClick = { onApply(quad.takeIf { it != CropQuad.full() }) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_apply")
-                    ) { Text(strings.scanCropApply()) }
-                }
+                CropButtons(
+                    applyEnabled = image != null && quad?.isUsable() != false,
+                    editEnabled = image != null,
+                    // The whole image is the same as no crop.
+                    onApply = { onApply(quad.takeIf { it != CropQuad.full() }) },
+                    onCancel = onDismiss,
+                    onAuto = { quad = image?.suggestion },
+                    onReset = { quad = null }
+                )
             }
         }
     }
 }
 
+/** Apply and Cancel first, then the helpers: two rows, or one on a wide (landscape) screen. */
 @Composable
-private fun ButtonRow(content: @Composable RowScope.() -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        content = content
-    )
+private fun CropButtons(
+    applyEnabled: Boolean,
+    editEnabled: Boolean,
+    onApply: () -> Unit,
+    onCancel: () -> Unit,
+    onAuto: () -> Unit,
+    onReset: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val main: @Composable RowScope.() -> Unit = {
+        Button(
+            enabled = applyEnabled,
+            onClick = onApply,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_apply")
+        ) { Text(strings.scanCropApply()) }
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_cancel")
+        ) { Text(strings.cancel) }
+    }
+    val helpers: @Composable RowScope.() -> Unit = {
+        FilledTonalButton(
+            enabled = editEnabled,
+            onClick = onAuto,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_auto")
+        ) { Text(strings.scanCropAuto()) }
+        FilledTonalButton(
+            enabled = editEnabled,
+            onClick = onReset,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_reset")
+        ) { Text(strings.scanCropReset()) }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val space = Arrangement.spacedBy(12.dp)
+        if (maxWidth >= 560.dp) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = space) {
+                main()
+                helpers()
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = space, content = main)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = space, content = helpers)
+            }
+        }
+    }
 }
 
 /** The fitted image with the darkened outside, the outline and the handles. */
