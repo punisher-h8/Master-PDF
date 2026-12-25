@@ -333,6 +333,26 @@ class PdfRepository(
             .firstOrNull { File(it.uriString).exists() && !it.isFakeTextPdf(project.sourceType, it.id == linked) }?.id
     }
 
+    /** The documents that carry the id of a project, by what may be done with them. */
+    private data class ProjectDocuments(
+        val real: List<PdfDocumentEntity>,
+        /** Made up by an older version of the app, and then changed by the user, or written by the user. */
+        val edited: List<PdfDocumentEntity>,
+        /** Made up, and of no use once the real one is here. */
+        val untouched: List<PdfDocumentEntity>
+    )
+
+    private suspend fun documentsOf(uid: String, project: CloudPdfProject): ProjectDocuments {
+        val linked = driveDao.find(uid, project.id)?.documentId
+        val (madeUp, real) = dao.getDocumentsByCloudId(project.id)
+            .partition { it.isFakeTextPdf(project.sourceType, it.id == linked) }
+        val (edited, untouched) = madeUp.partition {
+            it.wasEditedSinceMadeUp(project.editableBody, File(it.uriString).lastModified()) ||
+                driveDao.keptFor(unlinkedKey(it.id)).isNotEmpty()
+        }
+        return ProjectDocuments(real, edited, untouched)
+    }
+
     /**
      * Moves a PDF from the user's Drive into the library and returns the id of its document. A document
      * that only lost its file gets it back, and one that was made up by an older version of the app becomes
@@ -350,14 +370,7 @@ class PdfRepository(
                 thumbnail = info?.thumbnailPath
                 if (info == null || info.pageCount == 0) throw UnreadablePdfException()
 
-                val linked = driveDao.find(uid, project.id)?.documentId
-                val (madeUp, real) = dao.getDocumentsByCloudId(project.id)
-                    .partition { it.isFakeTextPdf(project.sourceType, it.id == linked) }
-                val (edited, untouched) = madeUp
-                    .partition {
-                        it.wasEditedSinceMadeUp(project.editableBody, File(it.uriString).lastModified()) ||
-                            driveDao.keptFor(unlinkedKey(it.id)).isNotEmpty()
-                    }
+                val (real, edited, untouched) = documentsOf(uid, project)
                 val old = real.firstOrNull() ?: untouched.firstOrNull()
                 val lockHash = old?.lockHash?.takeIf { old.isLocked } ?: backup.lockHash
                 val entity = (old ?: PdfDocumentEntity(
@@ -424,8 +437,9 @@ class PdfRepository(
                 false
             }
         } ?: return@withContext null
-        val (edited, untouched) = dao.getDocumentsByCloudId(project.id)
-            .partition { it.wasEditedSinceMadeUp(project.editableBody, File(it.uriString).lastModified()) }
+        val (real, edited, untouched) = documentsOf(uid, project)
+        // It only lost its file, and gets that back by the usual way.
+        if (real.isNotEmpty()) return@withContext null
         val lockHash = same.lockHash?.takeIf { same.isLocked } ?: backup.lockHash
         val linked = same.copy(cloudProjectId = project.id, isLocked = lockHash != null, lockHash = lockHash)
         withContext(NonCancellable) {

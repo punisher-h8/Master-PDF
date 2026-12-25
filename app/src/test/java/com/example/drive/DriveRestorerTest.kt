@@ -303,6 +303,39 @@ class DriveRestorerTest {
     }
 
     @Test
+    fun linkingAnIdenticalFile_deletesOnlyAnUntouchedMadeUpPdf() = runBlocking {
+        suspend fun restoreBeside(fake: PdfDocumentEntity): Long {
+            val id = addLocal("%PDF1 the book")
+            assertEquals(id, restorer.restore(alice, project("p1")))
+            assertEquals("p1", repository.getDocumentById(id)!!.cloudProjectId)
+            return fake.id
+        }
+        drive.put("p1", "%PDF1 the book")
+        assertNull(repository.getDocumentById(restoreBeside(addFake())))
+
+        // The user's own text over the scan, written offline.
+        withContext(Dispatchers.IO) { database.clearAllTables() }
+        val text = addFake(body = null)
+        database.driveBackupDao().keepFor("alice", text.id)
+        val kept = repository.getDocumentById(restoreBeside(text))!!
+        assertNull(kept.cloudProjectId)
+        assertTrue(File(kept.uriString).exists())
+    }
+
+    @Test
+    fun linkingAnIdenticalFile_neverTouchesTheRealDocument() = runBlocking {
+        drive.put("p1", "%PDF1 the book")
+        val real = addLocal("%PDF1 x", project = "p1")
+        database.driveBackupDao().claim("alice", "p1", real)
+        File(repository.getDocumentById(real)!!.uriString).delete()
+        val same = addLocal("%PDF1 the book")
+        // It lost its file, and gets that back.
+        assertEquals(real, restorer.restore(alice, project("p1")))
+        assertEquals("%PDF1 the book", File(repository.getDocumentById(real)!!.uriString).readText())
+        assertNull(repository.getDocumentById(same)!!.cloudProjectId)
+    }
+
+    @Test
     fun aSameFileThatIsAnothersOrAnotherProjects_isNotTaken() = runBlocking {
         drive.put("p1", "%PDF1 the book")
         val linked = addLocal("%PDF1 the book", project = "p2")
