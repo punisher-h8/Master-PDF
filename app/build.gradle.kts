@@ -148,12 +148,10 @@ dependencies {
   implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   implementation(libs.firebase.firestore)
-  // Real binary PDF backup/restore for cloud-synced projects:
-  implementation(libs.firebase.storage)
   // Crash reporting and basic usage analytics, so real-device crashes actually surface.
   implementation(libs.firebase.crashlytics)
   implementation(libs.firebase.analytics)
-  // Retryable background upload for the cloud PDF backup (see CloudUploadWorker).
+  // Background work: PDF backup to Drive, sync with the PC, reminders.
   implementation(libs.androidx.work.runtime.ktx)
 
   // Home screen "last document" widget, built with Glance (Compose-style app widgets).
