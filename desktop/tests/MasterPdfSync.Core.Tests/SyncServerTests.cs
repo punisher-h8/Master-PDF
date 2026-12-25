@@ -16,6 +16,8 @@ public sealed class SyncServerTests : IAsyncLifetime
     private readonly PairingService _pairing;
     private readonly SyncServices _services;
     private readonly SyncServer _server;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string, string)> _sent = [];
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _reached = [];
     private HttpClient _client = null!;
 
     public SyncServerTests()
@@ -23,7 +25,11 @@ public sealed class SyncServerTests : IAsyncLifetime
         _certificates = new CertificateStore(_temp.Paths);
         var devices = new DeviceStore(_temp.Paths);
         _pairing = new PairingService(devices, TimeProvider.System);
-        _services = new SyncServices(devices, _pairing, new FileStore(_temp.Paths, new FileRegistry(_temp.Paths), devices.IsPaired), "TEST-PC");
+        _services = new SyncServices(devices, _pairing, new FileStore(_temp.Paths, new FileRegistry(_temp.Paths), devices.IsPaired), "TEST-PC")
+        {
+            Sent = (device, entry) => _sent.Enqueue((device.Name, entry.RelativePath)),
+            Reached = address => _reached.Enqueue(address.ToString()),
+        };
         _server = new SyncServer(_services, _certificates, IPAddress.Loopback);
     }
 
@@ -162,6 +168,42 @@ public sealed class SyncServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CompletedDownload_IsReportedAsSent_AndAnAbandonedOneIsNot()
+    {
+        await SignIn();
+        Directory.CreateDirectory(_temp.Paths.FilesDir);
+        File.WriteAllBytes(Path.Combine(_temp.Paths.FilesDir, "big.pdf"), RandomNumberGenerator.GetBytes(60_000_000));
+        var listed = Assert.Single((await _client.GetFromJsonAsync<JsonElement>("/v1/files?origin=pc")).EnumerateArray());
+        var path = $"/v1/files/{listed.GetProperty("fileId").GetString()}/content";
+
+        using (var abandoned = await _client.GetAsync(path, HttpCompletionOption.ResponseHeadersRead))
+        {
+            Assert.Equal(60_000_000, abandoned.Content.Headers.ContentLength);
+            await (await abandoned.Content.ReadAsStreamAsync()).ReadExactlyAsync(new byte[1000]);
+        }
+        await Task.Delay(300);
+        Assert.Empty(_sent);
+
+        Assert.Equal(60_000_000, (await _client.GetByteArrayAsync(path)).Length);
+        for (var i = 0; i < 100 && _sent.IsEmpty; i++) await Task.Delay(20);
+        Assert.Equal([("Pixel", "big.pdf")], _sent);
+        await _client.GetAsync("/v1/files/nope/content");
+        Assert.Single(_sent);
+    }
+
+    [Fact]
+    public async Task AddressAPairedPhoneUsed_IsReported()
+    {
+        await _client.GetAsync("/v1/status"); // Without a token, anyone could be asking.
+        Assert.Empty(_reached);
+
+        await SignIn();
+        await _client.GetAsync("/v1/status");
+
+        Assert.Equal($"127.0.0.1:{_client.BaseAddress!.Port}", Assert.Single(_reached));
+    }
+
+    [Fact]
     public async Task StartAndStop_FromManyThreadsAtOnce_RunOneServer()
     {
         const int Callers = 8;
@@ -192,7 +234,7 @@ public sealed class SyncServerTests : IAsyncLifetime
         var request = Put(new StalledContent(stopped.Task), new string('0', 64));
         var upload = _client.SendAsync(request);
         var arriving = System.Diagnostics.Stopwatch.StartNew();
-        while (!Directory.Exists(_temp.Paths.FilesDir) || Directory.GetFiles(_temp.Paths.FilesDir).Length == 0)
+        while (!Directory.Exists(_temp.Paths.FilesDir) || TempState.FilesIn(_temp.Paths.FilesDir).Length == 0)
         {
             Assert.True(arriving.Elapsed < TimeSpan.FromSeconds(10), "The upload never reached the server.");
             await Task.Delay(20);
@@ -205,8 +247,8 @@ public sealed class SyncServerTests : IAsyncLifetime
         Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
         await Assert.ThrowsAnyAsync<Exception>(() => upload);
         // The request handler may still be unwinding when the server has stopped.
-        for (var i = 0; i < 100 && Directory.GetFiles(_temp.Paths.FilesDir).Length > 0; i++) await Task.Delay(20);
-        Assert.Empty(Directory.GetFiles(_temp.Paths.FilesDir));
+        for (var i = 0; i < 100 && TempState.FilesIn(_temp.Paths.FilesDir).Length > 0; i++) await Task.Delay(20);
+        Assert.Empty(TempState.FilesIn(_temp.Paths.FilesDir));
     }
 
     // Sends a little and then nothing until released, by when the connection should be gone.

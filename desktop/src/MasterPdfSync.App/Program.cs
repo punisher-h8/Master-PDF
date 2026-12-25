@@ -5,10 +5,6 @@ namespace MasterPdfSync.App;
 
 internal static class Program
 {
-    // Local: each Windows user who is signed in can run their own.
-    private const string MutexName = @"Local\MasterPdfSync";
-    private const string ShowEventName = @"Local\MasterPdfSync.Show";
-
     [STAThread]
     private static void Main(string[] args)
     {
@@ -26,35 +22,43 @@ internal static class Program
 
     private static void Run(string[] args)
     {
-        var (paths, redirected) = ParsePaths(args);
+        var (paths, stateDirGiven, filesDirGiven) = ParsePaths(args);
 
-        using var mutex = new Mutex(false, MutexName, out var first);
-        // Opens or creates, so a second launch is not lost while the first one is still starting.
-        using var show = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
-        if (!first)
+        using var instance = SingleInstance.Claim(stateDirGiven ? paths.StateDir : null, ProductVersion.Current);
+        if (!instance.IsFirst)
         {
-            AllowSetForegroundWindow(-1); // Only the process the user just started may hand over the focus.
-            show.Set();
+            CallRunningCopy(instance);
             return;
         }
 
         var firstRun = !File.Exists(Path.Combine(paths.StateDir, "cert.bin"));
-        Directory.CreateDirectory(paths.FilesDir);
-        Directory.CreateDirectory(paths.ImagesDir);
-        var damaged = StateRecovery.Run(paths);
-
         // With other folders (a test run) the user's startup setting is not touched.
-        if (!redirected) TryAutostart(firstRun);
+        var autostart = stateDirGiven || filesDirGiven ? null : new Autostart(Environment.ProcessPath!);
+        if (autostart is not null) TryAutostart(autostart, firstRun);
 
-        using var context = new TrayContext(paths, !redirected, damaged, show);
+        var host = new SyncHost(new HostOptions(paths) { FilesDirFixed = filesDirGiven });
+        var window = new WindowPresenter(host, autostart, canChangeFolder: !filesDirGiven);
+        using var context = new TrayContext(host, window, instance.Show);
         Application.Run(context);
     }
 
-    private static void TryAutostart(bool firstRun)
+    // The window of the copy that runs comes forward. If that is another version, the user hears why this one
+    // does not start.
+    private static void CallRunningCopy(SingleInstance instance)
+    {
+        var running = SingleInstance.Compare(instance.RunningVersion, ProductVersion.Current);
+        if (running == RunningCopy.Older)
+            Dialogs.Tell(null, $"{UiText.OlderRunning}\n\n{UiText.HowToClose}", MessageBoxIcon.Warning);
+        else if (running == RunningCopy.Newer) Dialogs.Tell(null, UiText.NewerRunning, MessageBoxIcon.Information);
+        AllowSetForegroundWindow(-1); // Only the process the user just started may hand over the focus.
+        instance.Show.Set();
+    }
+
+    private static void TryAutostart(Autostart autostart, bool firstRun)
     {
         try
         {
-            if (firstRun || Autostart.IsEnabled) Autostart.Set(true); // Also follows the exe if it was moved.
+            autostart.Refresh(firstRun);
         }
         catch (Exception)
         {
@@ -64,7 +68,7 @@ internal static class Program
 
     // --state-dir and --files-dir replace the two folders. Anything else is refused: a mistyped option
     // must not end up working on the real folders.
-    private static (SyncPaths, bool redirected) ParsePaths(string[] args)
+    private static (SyncPaths, bool stateDirGiven, bool filesDirGiven) ParsePaths(string[] args)
     {
         var paths = SyncPaths.Default();
         for (var i = 0; i < args.Length; i += 2)
@@ -74,12 +78,11 @@ internal static class Program
             var folder = Path.GetFullPath(args[i + 1]);
             paths = args[i] == "--state-dir" ? paths with { StateDir = folder } : paths with { FilesDir = folder };
         }
-        return (paths, args.Length > 0);
+        return (paths, args.Contains("--state-dir"), args.Contains("--files-dir"));
     }
 
-    private static void ShowFatal(string details) => MessageBox.Show($"{UiText.StartFailed}\n\n{details}",
-        UiText.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error, MessageBoxDefaultButton.Button1,
-        UiText.Arabic ? MessageBoxOptions.RtlReading | MessageBoxOptions.RightAlign : 0);
+    private static void ShowFatal(string details) =>
+        Dialogs.Tell(null, $"{UiText.StartFailed}\n\n{details}", MessageBoxIcon.Error);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

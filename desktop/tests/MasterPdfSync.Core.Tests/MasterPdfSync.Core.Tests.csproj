@@ -21,7 +21,7 @@
 
   <ItemGroup>
     <!-- The app targets Windows Forms; its strings have no UI dependency and are tested here. -->
-    <Compile Include="..\..\src\MasterPdfSync.App\UiText.cs" Link="UiText.cs" />
+    <Compile Include="..\..\src\MasterPdfSync.App\UiText*.cs" Link="%(Filename).cs" />
   </ItemGroup>
 
   <ItemGroup>

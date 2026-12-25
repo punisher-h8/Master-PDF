@@ -165,6 +165,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         [
             new(HttpMethod.Get, "/v1/status"),
             new(HttpMethod.Get, "/v1/files?origin=pc"),
+            new(HttpMethod.Get, "/v1/changes"),
             Put(),
             new(HttpMethod.Get, "/v1/files/abc/content"),
             new(HttpMethod.Delete, "/v1/pair"),
@@ -190,7 +191,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         var status = await _client.GetFromJsonAsync<JsonElement>("/v1/status");
 
         Assert.Equal("TEST-PC", status.GetProperty("pcName").GetString());
-        Assert.Equal("1.1.0", status.GetProperty("version").GetString());
+        Assert.Equal("1.2.0", status.GetProperty("version").GetString());
         Assert.NotNull(Assert.Single(_devices.All()).LastSeen);
     }
 
@@ -274,7 +275,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         var response = await _client.SendAsync(Put(sha: Sha([1, 2, 3])));
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
-        Assert.Empty(Directory.GetFiles(_temp.Paths.FilesDir));
+        Assert.Empty(TempState.FilesIn(_temp.Paths.FilesDir));
     }
 
     [Theory]
@@ -329,7 +330,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         var response = await _client.SendAsync(Put());
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
-        Assert.Empty(Directory.GetFiles(_temp.Paths.FilesDir));
+        Assert.Empty(TempState.FilesIn(_temp.Paths.FilesDir));
     }
 
     [Fact]
@@ -376,6 +377,19 @@ public sealed class SyncApiTests : IAsyncLifetime
         await SignIn();
 
         Assert.Equal(HttpStatusCode.BadRequest, (await _client.GetAsync(path)).StatusCode);
+    }
+
+    [Fact]
+    public async Task FolderGone_503AndNoReplacement()
+    {
+        await SignIn();
+        await _client.SendAsync(Put());
+        Directory.Move(_temp.Paths.FilesDir, _temp.Paths.FilesDir + "-away");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await _client.GetAsync("/v1/files?origin=pc")).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await _client.SendAsync(Put(body: [1, 2]))).StatusCode);
+
+        Assert.False(Directory.Exists(_temp.Paths.FilesDir));
     }
 
     [Fact]

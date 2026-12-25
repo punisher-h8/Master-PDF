@@ -46,7 +46,7 @@ public sealed class FileStoreTests : IDisposable
     }
 
     private string[] FileNames(string dir) => Directory.Exists(dir)
-        ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f)).Order().ToArray()
+        ? TempState.FilesIn(dir, andBelow: true).Select(f => Path.GetRelativePath(dir, f)).Order().ToArray()
         : [];
 
     private string[] TempFiles() => FileNames(Paths.FilesDir).Where(f => f.EndsWith(".mpsync-tmp")).ToArray();
@@ -430,10 +430,9 @@ public sealed class FileStoreTests : IDisposable
         await Send("one", title: "a");
         var outside = Path.Combine(Paths.StateDir, "outside");
         Directory.Move(Paths.FilesDir, outside);
-        Assert.Empty(_store.ListPcFiles());
-        Directory.Delete(Paths.FilesDir);
-        Assert.Empty(_store.ListPcFiles());
-        Directory.Delete(Paths.FilesDir);
+        Assert.Throws<SyncFolderMissingException>(() => _store.ListPcFiles());
+        Assert.Throws<SyncFolderMissingException>(() => NewStore().ListPcFiles());
+        Assert.False(Directory.Exists(Paths.FilesDir)); // No empty replacement.
         Directory.Move(outside, Paths.FilesDir);
 
         Assert.Empty(_store.ListPcFiles());
@@ -771,7 +770,7 @@ public sealed class FileStoreTests : IDisposable
     {
         var directory = Path.Combine(Paths.FilesDir, folder);
         var during = new List<(string Name, bool Hidden)>();
-        var body = new ProbeStream(Bytes("one"), () => during.AddRange(new DirectoryInfo(directory).GetFiles()
+        var body = new ProbeStream(Bytes("one"), () => during.AddRange(TempState.FilesIn(directory).Select(f => new FileInfo(f))
             .Select(f => (f.Name, f.Attributes.HasFlag(FileAttributes.Hidden)))));
 
         await _store.ReceiveAsync("phone-a", kind, "item-1", "file", Sha(Bytes("one")), body, 3,
@@ -780,7 +779,7 @@ public sealed class FileStoreTests : IDisposable
         var (name, hidden) = during[0];
         Assert.Matches(@"^\.[0-9a-f]{32}\.mpsync-tmp$", name);
         Assert.True(hidden);
-        var written = Assert.Single(new DirectoryInfo(directory).GetFiles());
+        var written = Assert.Single(TempState.FilesIn(directory).Select(f => new FileInfo(f)));
         Assert.False(written.Attributes.HasFlag(FileAttributes.Hidden));
     }
 

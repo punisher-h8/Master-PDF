@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -15,14 +16,25 @@ using Microsoft.Extensions.DependencyInjection;
 namespace MasterPdfSync.Core;
 
 /// <summary>What the endpoints work with.</summary>
-public record SyncServices(DeviceStore Devices, PairingService Pairing, FileStore Files, string PcName);
+public record SyncServices(DeviceStore Devices, PairingService Pairing, FileStore Files, string PcName)
+{
+    public ChangeFeed Changes { get; init; } = new(TimeProvider.System);
+
+    /// <summary>Told when a phone has taken a PC file completely.</summary>
+    public Action<PairedDevice, RegistryEntry>? Sent { get; init; }
+
+    /// <summary>Told the address of this PC that a paired phone used.</summary>
+    public Action<IPEndPoint>? Reached { get; init; }
+}
+
+/// <summary>None of the ports the server may use could be bound.</summary>
+public class NoFreePortException(Exception cause) : IOException(cause.Message, cause);
 
 /// <summary>The HTTPS API the phones talk to. Nothing about a request is logged.</summary>
 public partial class SyncServer
 {
     private const int FirstPort = 53317;
     private const int LastPort = 53327;
-    private const string ApiVersion = "1.1.0";
     private const long MaxPairBytes = 16 * 1024;
     private const int MaxDeviceNameLength = 64;
     private const int MaxItemKeyLength = 200;
@@ -80,7 +92,8 @@ public partial class SyncServer
             catch (Exception e)
             {
                 await app.DisposeAsync().ConfigureAwait(false);
-                if (port == LastPort || e is not (IOException or SocketException)) throw;
+                if (e is not (IOException or SocketException)) throw;
+                if (port == LastPort) throw new NoFreePortException(e);
             }
         }
     }
@@ -120,12 +133,15 @@ public partial class SyncServer
         });
         app.MapPost("/v1/pair", Handle(context => PairAsync(context, s)));
         app.MapGet("/v1/status", Authorized(s, (_, _) =>
-            Task.FromResult(Results.Json(new { pcName = s.PcName, version = ApiVersion }))));
+            Task.FromResult(Results.Json(new { pcName = s.PcName, version = ProductVersion.Current }))));
+        var stopping = app.Lifetime.ApplicationStopping;
         app.MapPut("/v1/files/{kind}/{itemKey}", Authorized(s, (context, device) =>
-            UploadAsync(context, device, s.Files)));
-        app.MapGet("/v1/files", Authorized(s, (context, _) => Task.FromResult(List(context.Request, s.Files))));
-        app.MapGet("/v1/files/{fileId}/content", Authorized(s, (context, _) =>
-            Task.FromResult(Content((string)context.Request.RouteValues["fileId"]!, s.Files))));
+            UploadAsync(context, device, s.Files, stopping)));
+        app.MapGet("/v1/files", Authorized(s, (context, _) => Task.FromResult(List(context, s.Files, stopping))));
+        app.MapGet("/v1/files/{fileId}/content", Authorized(s, (context, device) =>
+            Task.FromResult(Content((string)context.Request.RouteValues["fileId"]!, device, s))));
+        app.MapGet("/v1/changes", Authorized(s, (context, device) => ChangesAsync(context, device, s, stopping),
+            isSync: false));
         app.MapDelete("/v1/pair", Authorized(s, (_, device) =>
         {
             s.Devices.Remove(device.DeviceId);
@@ -142,6 +158,13 @@ public partial class SyncServer
         .Select(a => a.ToString())
         .Distinct()
         .ToList();
+
+    /// <summary>Every address of this PC, also those of virtual adapters, as its own hotspot has one.</summary>
+    internal static IReadOnlyCollection<IPAddress> AllAddresses() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Select(a => a.Address)
+        .ToHashSet();
 
     // No address at all means the request did not come over a network.
     private static bool IsLocal(IPAddress? address)
@@ -193,11 +216,17 @@ public partial class SyncServer
         {
             result = Results.StatusCode(e.StatusCode);
         }
+        catch (Exception e) when (e is SyncFolderMissingException
+            || (e is OperationCanceledException && !context.RequestAborted.IsCancellationRequested))
+        {
+            // The folder is away, or the server stops while files are being read. The phone tries again later.
+            result = Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
         await result.ExecuteAsync(context).ConfigureAwait(false);
     };
 
     private static RequestDelegate Authorized(SyncServices s,
-        Func<HttpContext, PairedDevice, Task<IResult>> handler) => Handle(context =>
+        Func<HttpContext, PairedDevice, Task<IResult>> handler, bool isSync = true) => Handle(context =>
     {
         const string scheme = "Bearer ";
         var header = context.Request.Headers.Authorization.ToString();
@@ -205,7 +234,10 @@ public partial class SyncServer
             ? s.Devices.FindByToken(header[scheme.Length..])
             : null;
         if (device is null) return Task.FromResult(Results.Unauthorized());
-        s.Devices.Touch(device.DeviceId);
+        if (isSync) s.Devices.Touch(device.DeviceId);
+        if (context.Connection.LocalIpAddress is { } address)
+            s.Reached?.Invoke(new IPEndPoint(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address,
+                context.Connection.LocalPort));
         return handler(context, device);
     });
 
@@ -245,7 +277,8 @@ public partial class SyncServer
         return name.Length == 0 ? "Phone" : name;
     }
 
-    private static async Task<IResult> UploadAsync(HttpContext context, PairedDevice device, FileStore files)
+    private static async Task<IResult> UploadAsync(HttpContext context, PairedDevice device, FileStore files,
+        CancellationToken stopping)
     {
         var request = context.Request;
         ItemKind? kind = request.RouteValues["kind"] switch
@@ -263,7 +296,7 @@ public partial class SyncServer
 
         LimitBody(context, FileStore.MaxBytes);
         var result = await files.ReceiveAsync(device.DeviceId, kind.Value, itemKey, title, sha, request.Body,
-            request.ContentLength, context.RequestAborted).ConfigureAwait(false);
+            request.ContentLength, context.RequestAborted, stopping).ConfigureAwait(false);
         return result switch
         {
             ReceiveResult.Saved => Results.Json(new { result = "saved" }),
@@ -288,17 +321,43 @@ public partial class SyncServer
         }
     }
 
-    private static IResult List(HttpRequest request, FileStore files) => request.Query["origin"] != "pc"
-        ? Results.BadRequest()
-        : Results.Json(files.ListPcFiles()
-            .Select(e => new { fileId = e.FileId, name = e.RelativePath, sha256 = e.Sha256, size = e.Size }));
+    // Answered at once when the server stops, so that waiting phones do not hold that up.
+    private static async Task<IResult> ChangesAsync(HttpContext context, PairedDevice device, SyncServices s,
+        CancellationToken stopping)
+    {
+        long? since = long.TryParse(context.Request.Query["since"], NumberStyles.None, CultureInfo.InvariantCulture,
+            out var parsed) ? parsed : null;
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        void EndIfRevoked() => s.Changes.EndWaits(id => id == device.DeviceId && !s.Devices.IsPaired(id));
+        s.Devices.Changed += EndIfRevoked;
+        try
+        {
+            var waiting = s.Changes.WaitAsync(device.DeviceId, since, ended.Token);
+            EndIfRevoked(); // It may have been removed just before.
+            var version = await waiting.ConfigureAwait(false);
+            return s.Devices.IsPaired(device.DeviceId) ? Results.Json(new { version }) : Results.Unauthorized();
+        }
+        finally
+        {
+            s.Devices.Changed -= EndIfRevoked;
+        }
+    }
 
-    private static IResult Content(string fileId, FileStore files)
+    private static IResult List(HttpContext context, FileStore files, CancellationToken stopping)
+    {
+        if (context.Request.Query["origin"] != "pc") return Results.BadRequest();
+        // New files are read for their hash first, which can take a while.
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        return Results.Json(files.ListPcFiles(ended.Token)
+            .Select(e => new { fileId = e.FileId, name = e.RelativePath, sha256 = e.Sha256, size = e.Size }).ToList());
+    }
+
+    private static IResult Content(string fileId, PairedDevice device, SyncServices s)
     {
         try
         {
-            return files.OpenPcFile(fileId) is { } stream
-                ? Results.Stream(stream, "application/pdf")
+            return s.Files.FindPcFile(fileId) is { } entry && s.Files.OpenPcFile(fileId) is { } stream
+                ? new PdfDownload(stream, () => s.Sent?.Invoke(device, entry))
                 : Results.NotFound();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -308,6 +367,30 @@ public partial class SyncServer
     }
 
     private static IResult Busy() => Results.Json(new { result = "busy" }, statusCode: StatusCodes.Status409Conflict);
+
+    // Unlike a stream result, it can tell whether the phone took everything.
+    private sealed class PdfDownload(Stream content, Action completed) : IResult
+    {
+        public async Task ExecuteAsync(HttpContext context)
+        {
+            await using (content.ConfigureAwait(false))
+            {
+                var response = context.Response;
+                response.ContentType = "application/pdf";
+                response.ContentLength = content.Length;
+                try
+                {
+                    await content.CopyToAsync(response.Body, context.RequestAborted).ConfigureAwait(false);
+                    await response.CompleteAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return; // The phone hung up.
+                }
+            }
+            if (!context.RequestAborted.IsCancellationRequested) completed();
+        }
+    }
 
     // Absent on the test server, which has no limit of its own.
     private static void LimitBody(HttpContext context, long bytes)

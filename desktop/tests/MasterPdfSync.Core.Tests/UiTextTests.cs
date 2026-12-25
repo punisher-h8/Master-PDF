@@ -45,7 +45,7 @@ public sealed class UiTextTests : IDisposable
     {
         UiText.Arabic = true;
 
-        Assert.Equal(expected, UiText.Arrived(count, "X"));
+        Assert.Equal(expected.Replace("X", UiText.InText("X")), UiText.Arrived(count, "X"));
     }
 
     [Theory]
@@ -55,7 +55,7 @@ public sealed class UiTextTests : IDisposable
     {
         UiText.Arabic = false;
 
-        Assert.Equal(expected, UiText.Arrived(count, "X"));
+        Assert.Equal(expected.Replace("X", UiText.InText("X")), UiText.Arrived(count, "X"));
     }
 
     [Theory]
@@ -69,5 +69,150 @@ public sealed class UiTextTests : IDisposable
         UiText.Arabic = arabic;
 
         Assert.Contains(expected, UiText.RecoveryNotice(damaged));
+    }
+
+    [Fact]
+    public void AgreedTexts_AreExact()
+    {
+        UiText.Arabic = false;
+        Assert.Equal("This computer's address changed. If the phone can't find it, enter the new address on the phone: " +
+            "Settings → Link to computer.", UiText.AddressChanged);
+        Assert.Equal("Close the older Master PDF Sync first", UiText.OlderRunning);
+        UiText.Arabic = true;
+        Assert.Equal("تغيّر عنوان هذا الكمبيوتر. إن لم يجده الهاتف، فأدخل العنوان الجديد في الهاتف: " +
+            "الإعدادات ← ربط بالكمبيوتر.", UiText.AddressChanged);
+        Assert.Equal("أغلق نسخة Master PDF Sync الأقدم أولًا", UiText.OlderRunning);
+    }
+
+    [Theory]
+    [InlineData(false, 1, "1 file copied.")]
+    [InlineData(false, 3, "3 files copied.")]
+    [InlineData(true, 1, "نُسخ ملف واحد.")]
+    [InlineData(true, 2, "نُسخ ملفان.")]
+    [InlineData(true, 5, "نُسخت 5 ملفات.")]
+    [InlineData(true, 12, "نُسخ 12 ملفًا.")]
+    public void Imported_CountsTheCopies(bool arabic, int count, string expected)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.Equal(expected, UiText.Imported(new ImportResult(Enumerable.Repeat("a.pdf", count).ToList(), [])));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Imported_NamesWhatWasSkippedAndWhy(bool arabic)
+    {
+        UiText.Arabic = arabic;
+        var skipped = Enum.GetValues<SkipReason>().Select(r => new SkippedFile($"{r}.x", r)).ToList();
+
+        var text = UiText.Imported(new ImportResult(["a.pdf"], skipped));
+
+        Assert.All(skipped, s => Assert.Contains(s.Name, text));
+        Assert.Equal(skipped.Count, skipped.Select(s => UiText.Reason(s.Reason)).Distinct().Count());
+        Assert.All(skipped, s => Assert.Contains(UiText.Reason(s.Reason), text));
+        // A drop of a whole folder's worth of other files does not fill the window.
+        var many = Enumerable.Range(0, 50).Select(n => new SkippedFile($"{n}.txt", SkipReason.NotPdf)).ToList();
+        Assert.True(UiText.Imported(new ImportResult([], many)).Length < 250);
+    }
+
+    [Theory]
+    [InlineData("عقد 2026.pdf", "عقد \u200E2026.pdf")]
+    [InlineData("محضر (2).pdf", "محضر \u200E(2).pdf")]
+    [InlineData("عقد.pdf", "عقد.pdf")]
+    [InlineData("report 2026.pdf", "report 2026.pdf")]
+    [InlineData("عقد v2.pdf", "عقد v2.pdf")]
+    [InlineData("2026.pdf", "2026.pdf")]
+    [InlineData(".pdf", ".pdf")]
+    [InlineData("عقد", "عقد")]
+    public void NameInText_KeepsTheEndTogether(string name, string expected) =>
+        Assert.Equal(expected, UiText.NameInText(name));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EveryFolderProblemAndWarning_HasItsOwnText(bool arabic)
+    {
+        UiText.Arabic = arabic;
+        var problems = Enum.GetValues<FolderProblem>().Select(p => UiText.Problem(
+            new FolderCheck(@"D:\x", p, FolderWarning.None, ["clash.pdf"], 1, 5_000_000, 0))).ToList();
+        var warnings = new[] { FolderWarning.Cloud, FolderWarning.Removable, FolderWarning.Network }
+            .Select(w => UiText.Warnings(new FolderCheck(@"D:\x", null, w, [], 0, 0, 0))).ToList();
+
+        Assert.Equal(problems.Count, problems.Distinct().Count());
+        Assert.Equal(warnings.Count, warnings.Distinct().Count());
+        Assert.All(problems.Concat(warnings), t => Assert.NotEqual("", t));
+        Assert.Contains("clash.pdf", problems[(int)FolderProblem.NameClash]);
+        Assert.Equal("", UiText.Warnings(new FolderCheck(@"D:\x", null, FolderWarning.None, [], 0, 0, 0)));
+        Assert.Contains("7", UiText.Warnings(new FolderCheck(@"D:\x", null, FolderWarning.None, [], 0, 0, 7)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LostSettings_AskToChooseTheFolderAgain(bool arabic)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.Contains(UiText.ChangeFolder.TrimEnd('…'), UiText.RecoveryNotice(["settings.json"]));
+    }
+
+    [Theory]
+    // Arabic in Arabic, Arabic in English, Latin in Arabic, Latin in English: each reads in its own direction,
+    // and what follows it goes on in the direction of the text.
+    [InlineData(true, "خطة المشروع.pdf", "\u202Bخطة المشروع.pdf\u202C\u200F")]
+    [InlineData(false, "خطة المشروع.pdf", "\u202Bخطة المشروع.pdf\u202C\u200E")]
+    [InlineData(true, "عقد 2026.pdf", "\u202Bعقد \u200E2026.pdf\u202C\u200F")]
+    [InlineData(true, "Invoice 7.pdf", "\u202AInvoice 7.pdf\u202C\u200F")]
+    [InlineData(false, "Invoice 7.pdf", "Invoice 7.pdf")]
+    public void InText_KeepsANameApartFromTheTextAroundIt(bool arabic, string name, string expected)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.Equal(expected, UiText.InText(name));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NamesInMessagesAndBalloons_AreKeptApart(bool arabic)
+    {
+        UiText.Arabic = arabic;
+        const string name = "خطة المشروع.pdf";
+        var apart = UiText.InText(name);
+        Assert.NotEqual(name, apart);
+        var copied = new ImportResult([name], [new SkippedFile(name, SkipReason.NotPdf)]) { TooLarge = [name] };
+
+        Assert.Contains(apart, UiText.Imported(new ImportResult([], copied.Skipped)));
+        Assert.Contains(apart, UiText.Imported(copied with { Skipped = [] }));
+        Assert.Contains(apart, UiText.Problem(new FolderCheck("", FolderProblem.NameClash, 0, [name], 1, 1, 0)));
+        Assert.Contains(apart, UiText.MoveFailed(new FolderMoveException(name, new IOException("x"))));
+        Assert.Contains(apart, UiText.Unreadable(new FileUnreadableException(name)));
+        Assert.Contains(UiText.InText("هاتف أحمد"), UiText.Arrived(2, "هاتف أحمد"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Imported_SaysThatALargeFileIsNotSent(bool arabic)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.Contains("500", UiText.Imported(new ImportResult(["big.pdf"], []) { TooLarge = ["big.pdf"] }));
+        Assert.DoesNotContain("500", UiText.Imported(new ImportResult(["a.pdf"], [])));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnotherFolderAtThePath_HasItsOwnText(bool arabic)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.NotEqual(UiText.FolderMissing(@"E:\\x"), UiText.OtherFolder(@"E:\\x"));
+        Assert.Contains(@"E:\\x", UiText.OtherFolder(@"E:\\x"));
+        Assert.NotEqual(UiText.Moving, UiText.Switching);
+        Assert.Contains("37", UiText.UseAnywayNote(37));
+        Assert.NotEqual(UiText.OtherFolder(@"E:\\x"), UiText.FolderNotReady(@"E:\\x"));
     }
 }
