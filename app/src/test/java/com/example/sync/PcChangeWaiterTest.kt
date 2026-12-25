@@ -33,6 +33,7 @@ class PcChangeWaiterTest {
     private val revoked = mutableListOf<String>()
     private var found: PcEndpoint? = PcEndpoint("192.168.1.5", 53317)
     private var searches = 0
+    private var search: suspend () -> PcEndpoint? = { found }
 
     /** A request as the PC got it, waiting for the test to answer it. */
     private class Asked(val token: String, val endpoint: PcEndpoint, val since: Long?, val at: Long) {
@@ -56,7 +57,7 @@ class PcChangeWaiterTest {
                 }
             }
         },
-        findEndpoint = { searches++; found },
+        findEndpoint = { searches++; search() },
         lan = lan,
         onChanged = { passes++; pass() },
         onRevoked = { revoked.add(it) },
@@ -313,6 +314,24 @@ class PcChangeWaiterTest {
         fail()
         lan.value = "other wifi"
         runCurrent()
+        fail()
+        wait(2_000)
+        assertEquals(2, searches)
+    }
+
+    @Test
+    fun aSearchInterruptedByLeavingTheApp_isRepeatedOnReturn() = runTest {
+        search = { awaitCancellation() }
+        val waiter = waiter()
+        val job = start(waiter)
+        fail()
+        wait(2_000)
+        assertEquals(1, searches)
+        job.cancel()
+        runCurrent()
+
+        search = { found }
+        start(waiter)
         fail()
         wait(2_000)
         assertEquals(2, searches)

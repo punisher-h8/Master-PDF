@@ -56,7 +56,8 @@ class PcPassRunner internal constructor(private val scope: CoroutineScope) {
                 reached = pass.work()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Errors too: one damaged PDF must not crash the app each time it starts.
                 // The message could name a document.
                 Log.w("PcPassRunner", "Sync pass failed: ${e.javaClass.simpleName}")
             }

@@ -27,6 +27,8 @@ class FakePc : PcSyncApi {
     val downloads = mutableListOf<String>()
     var unpaired = 0
     var status = PcStatus.OK
+    /** Fails the list alone: the PC still answers for its status. */
+    var listError: IOException? = null
     var answer: suspend (Upload) -> UploadResult = { UploadResult.SAVED }
     /** Runs before the bytes of a download arrive. Returns whether they do. */
     var beforeDownload: suspend (String) -> Boolean = { true }
@@ -48,7 +50,7 @@ class FakePc : PcSyncApi {
     }
 
     override suspend fun listPcFiles(): List<PcFile> = when (status) {
-        PcStatus.OK -> files.values.map { it.first }
+        PcStatus.OK -> listError?.let { throw it } ?: files.values.map { it.first }
         PcStatus.UNAUTHORIZED -> throw PcUnauthorizedException()
         PcStatus.UNREACHABLE -> throw IOException("away")
     }

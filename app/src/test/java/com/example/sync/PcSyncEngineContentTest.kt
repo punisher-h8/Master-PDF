@@ -115,6 +115,16 @@ class PcSyncEngineContentTest {
 
     private suspend fun documents() = dao.getLocalDocuments()
 
+    @Test
+    fun aListThatFailsWhileThePcAnswers_leavesThePassIncomplete() = runBlocking {
+        pc.listError = IOException("HTTP 500")
+        val failed = engine.runOnce()
+        assertTrue(failed.reachable)
+        assertFalse(failed.complete)
+        pc.listError = null
+        assertTrue(engine.runOnce().complete)
+    }
+
     // The phone's side of the upload
 
     @Test

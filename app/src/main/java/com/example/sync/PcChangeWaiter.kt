@@ -58,7 +58,7 @@ class PcChangeWaiter internal constructor(
     private val findEndpoint: suspend (PcLink) -> PcEndpoint?,
     /** The Wi-Fi or Ethernet network there is, or null, each time that changes. */
     private val lan: Flow<Any?>,
-    /** Runs a pass, or waits for one, and says whether it reached the PC. */
+    /** Runs a pass, or waits for one, and says whether it saw what the PC has. */
     private val onChanged: suspend () -> Boolean,
     private val onRevoked: suspend (deviceToken: String) -> Unit,
     private val onBackground: () -> Unit,
@@ -122,7 +122,17 @@ class PcChangeWaiter internal constructor(
                 searchedAt = now()
                 searchedOn = network
             }
-            val endpoint = if (search) findEndpoint(link) else saved
+            val endpoint = if (!search) {
+                saved
+            } else {
+                try {
+                    findEndpoint(link)
+                } catch (e: CancellationException) {
+                    // Cut short, by leaving the app for example: it is still to be done.
+                    searchedAt = null
+                    throw e
+                }
+            }
             val since = version
             val asked = now()
             val answer = try {
@@ -186,7 +196,7 @@ class PcChangeWaiter internal constructor(
                 findEndpoint = { PcDiscovery.findReachableEndpoint(app, it) },
                 lan = lanNetworks(app),
                 // An automatic pass: the backoffs of failed files hold.
-                onChanged = { passes.request { PcSyncEngine.create(app).runOnce().reachable }.await() },
+                onChanged = { passes.request { PcSyncEngine.create(app).runOnce().complete }.await() },
                 onRevoked = {
                     prefs.setPcRevoked(it)
                     passes.cancel()

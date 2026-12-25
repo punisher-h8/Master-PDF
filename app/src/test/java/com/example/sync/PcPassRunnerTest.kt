@@ -59,6 +59,18 @@ class PcPassRunnerTest {
     }
 
     @Test
+    fun anErrorInAPass_isContained_andTheNextOneRuns() = runTest {
+        val runner = PcPassRunner(backgroundScope)
+        val failed = runner.request { throw StackOverflowError() }
+        runCurrent()
+        assertTrue(failed.isCompleted)
+        assertFalse(failed.await())
+        val next = runner.request { true }
+        runCurrent()
+        assertTrue(next.isCompleted && next.await())
+    }
+
+    @Test
     fun aWaitingPassCanBeDropped_andTheRunningOneGoesOn() = runTest {
         val runner = PcPassRunner(backgroundScope)
         val running = runner.request(pass)

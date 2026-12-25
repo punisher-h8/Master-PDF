@@ -33,7 +33,9 @@ data class SyncOutcome(
     val downloaded: Int,
     val pending: Int,
     val reachable: Boolean,
-    val unauthorized: Boolean
+    val unauthorized: Boolean,
+    /** False if something of the PC's was not even looked at, though the PC may be there. */
+    val complete: Boolean = reachable
 )
 
 /** How an attempt to pair ended. */
@@ -376,6 +378,7 @@ class PcSyncEngine internal constructor(
         } catch (e: PcUnauthorizedException) {
             return Stop.UNAUTHORIZED
         } catch (e: IOException) {
+            progress.listFailed = true
             return connectionProblem(client)
         }
         val listed = files.map { it.fileId }.toSet()
@@ -490,10 +493,13 @@ class PcSyncEngine internal constructor(
         PcStatus.UNREACHABLE -> Stop.UNREACHABLE
     }
 
-    private class Progress(var uploaded: Int = 0, var downloaded: Int = 0)
+    private class Progress(var uploaded: Int = 0, var downloaded: Int = 0, var listFailed: Boolean = false)
 
     private suspend fun outcome(progress: Progress, reachable: Boolean, unauthorized: Boolean = false) =
-        SyncOutcome(progress.uploaded, progress.downloaded, syncDao.pendingCount(), reachable, unauthorized)
+        SyncOutcome(
+            progress.uploaded, progress.downloaded, syncDao.pendingCount(), reachable, unauthorized,
+            complete = reachable && !progress.listFailed
+        )
 
     companion object {
         private const val TAG = "PcSyncEngine"
