@@ -3,11 +3,16 @@ package com.example.drive
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.example.cloud.CloudDocuments
+import com.example.cloud.CloudRefusedException
 import com.example.cloud.CloudSyncRepository
+import com.example.cloud.FirestoreProjectStore
+import com.example.cloud.isFakeTextPdf
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PdfDao
 import com.example.data.PdfDocumentEntity
+import com.example.data.PdfRepository
 import com.example.sync.RetryBackoff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,8 +55,7 @@ class DriveBackupEngine internal constructor(
     private val prefs: AppPreferencesRepository,
     private val clientFor: (DriveAccount) -> DriveApi,
     private val currentAccount: () -> DriveAccount?,
-    /** Whether the user has a cloud project with this id. Throws an IOException if that cannot be told now. */
-    private val ownsProject: suspend (uid: String, projectId: String) -> Boolean,
+    private val cloud: CloudDocuments,
     private val backoff: RetryBackoff = sharedBackoff
 ) {
     /** Whether a pass is in progress, started by anyone. */
@@ -78,6 +82,10 @@ class DriveBackupEngine internal constructor(
                     return@withLock PassResult.DONE
                 } catch (e: IOException) {
                     ensureActive()
+                    // Google would have to ask first, so nobody ever let the app into this Drive.
+                    if (e is DrivePermissionException && e.consent != null && !wasEverSwitched(account)) {
+                        driveDao.forgetUnseenDeletions(account.uid)
+                    }
                     Log.w(TAG, "Pass ended: ${e.javaClass.simpleName}")
                     e.driveProblem()
                 }
@@ -92,25 +100,10 @@ class DriveBackupEngine internal constructor(
         }
     }
 
-    /**
-     * Finds out which documents linked by an older version of the app are this user's: until then no row
-     * says so. Returns false if that could not be told for all of them.
-     */
-    suspend fun claimDocuments(account: DriveAccount): Boolean = withContext(Dispatchers.IO) {
-        val known = driveDao.knownProjects().toSet()
-        val unclaimed = newestPerProject().filterKeys { it !in known }
-        var complete = true
-        for ((projectId, doc) in unclaimed) {
-            try {
-                if (ownsProject(account.uid, projectId)) driveDao.claim(account.uid, projectId, doc.id)
-            } catch (e: IOException) {
-                complete = false
-            }
-        }
-        complete
-    }
-
     private suspend fun isEnabled(account: DriveAccount) = prefs.driveBackupFlow(account.uid).first().enabled == true
+
+    private suspend fun wasEverSwitched(account: DriveAccount) =
+        prefs.driveBackupFlow(account.uid).first().enabled != null
 
     /** The user signed out or switched the backup off during the pass. */
     private class PassEndedException : Exception()
@@ -119,111 +112,203 @@ class DriveBackupEngine internal constructor(
         if (currentAccount()?.uid != account.uid || (enabled && !isEnabled(account))) throw PassEndedException()
     }
 
+    /** What kept documents from being linked. [held] are projects whose backup must not be changed for now. */
+    private class Linking(var offline: Boolean = false, var refused: Boolean = false, val held: MutableSet<String> = mutableSetOf()) {
+        /** Returns whether [action] worked. */
+        inline fun attempt(action: () -> Unit): Boolean = try {
+            action()
+            true
+        } catch (e: IOException) {
+            offline = true
+            false
+        } catch (e: CloudRefusedException) {
+            refused = true
+            false
+        }
+    }
+
+    /**
+     * Gives every document of the user a cloud project that stands for it alone, and a row that says so.
+     * Documents linked by older versions have no row yet, and may share a project or be a made-up PDF.
+     */
+    private suspend fun linkDocuments(account: DriveAccount): Linking {
+        val uid = account.uid
+        val result = Linking()
+        val (linked, unlinked) = dao.getLocalDocuments().filter { File(it.uriString).length() > 0 }
+            .partition { isProjectId(it.cloudProjectId) }
+        for (doc in unlinked) {
+            checkGoOn(account, true)
+            result.attempt { cloud.sync(uid, doc) }
+        }
+
+        val known = driveDao.knownProjects().toSet()
+        for ((projectId, documents) in linked.groupBy { it.cloudProjectId!! }) {
+            checkGoOn(account, true)
+            val row = driveDao.find(uid, projectId)
+            // Another user's, or about to be deleted.
+            if (row == null && projectId in known || row?.state == BackupState.DELETE) continue
+            // The usual case, for which the cloud is not asked.
+            if (row != null && documents.all { it.id == row.documentId }) continue
+            val settled = result.attempt {
+                val type = cloud.sourceTypeOf(uid, projectId)
+                if (type == null && row == null) return@attempt // Not this user's.
+                val real = documents.filter { !it.isFakeTextPdf(type, linked = it.id == row?.documentId) }
+                val owner = when {
+                    // Even if its file is missing for now.
+                    row != null && dao.getDocumentById(row.documentId) != null -> row.documentId
+                    else -> real.maxByOrNull { it.id }?.id?.also { driveDao.claim(uid, projectId, it) }
+                }
+                for (doc in real) if (doc.id != owner) cloud.giveOwnProject(uid, doc)
+            }
+            // The other document's only backup may be the one that would be replaced.
+            if (!settled) result.held += projectId
+        }
+        return result
+    }
+
     /** Returns what kept documents from being backed up, or throws it if it concerns all of them. */
     private suspend fun reconcile(account: DriveAccount, enabled: Boolean): DriveProblem? {
-        val claimed = !enabled || claimDocuments(account)
+        val linking = if (enabled) linkDocuments(account) else Linking()
         val client = clientFor(account)
         val inDrive = client.list().groupBy { it.name }
+        var failed = linking.refused
 
         for (row in driveDao.all(account.uid).filter { it.state == BackupState.DELETE }) {
             checkGoOn(account, enabled)
             // Read again: it may have been linked again meanwhile.
             if (driveDao.find(account.uid, row.projectId)?.state != BackupState.DELETE) continue
             val listed = inDrive[driveFileName(row.projectId)].orEmpty().map { it.id }
-            for (id in (listed + listOfNotNull(row.driveFileId)).distinct()) client.delete(id)
-            driveDao.deletionDone(account.uid, row.projectId)
+            val deleted = attempt {
+                for (id in (listed + listOfNotNull(row.driveFileId)).distinct()) client.delete(id)
+                driveDao.deletionDone(account.uid, row.projectId)
+            }
+            if (!deleted) failed = true
         }
         if (!enabled) return null
 
-        var failed = false
-        for (projectId in plan(account, inDrive)) {
+        for (projectId in plan(account, client, inDrive)) {
+            if (projectId in linking.held) continue
             checkGoOn(account, enabled)
-            try {
-                if (!backUp(account, projectId, client, inDrive[driveFileName(projectId)].orEmpty())) failed = true
-            } catch (e: DriveException) {
-                if (e is DriveSignedOutException || e.driveProblem() != DriveProblem.FAILED) throw e
-                Log.w(TAG, "Document not backed up: ${e.javaClass.simpleName}")
-                failed = true
-            }
+            var done = true
+            if (!attempt { done = backUp(account, projectId, client) } || !done) failed = true
         }
         return when {
             failed -> DriveProblem.FAILED
-            !claimed -> DriveProblem.OFFLINE
+            linking.offline -> DriveProblem.OFFLINE
             else -> null
         }
     }
 
-    /**
-     * The local document of every project. After a draft was rewritten there are two of them, and the
-     * later one is what the project now is.
-     */
-    private suspend fun newestPerProject(): Map<String, PdfDocumentEntity> = dao.getLocalDocuments()
-        .filter { isProjectId(it.cloudProjectId) && File(it.uriString).length() > 0 }
-        .groupBy { it.cloudProjectId!! }
-        .mapValues { (_, documents) -> documents.maxBy { it.id } }
-
-    /** Marks what has to be uploaded, so that it is counted, and returns it. */
-    private suspend fun plan(account: DriveAccount, inDrive: Map<String, List<DriveFile>>): List<String> {
-        val rows = driveDao.all(account.uid).associateBy { it.projectId }
-        return newestPerProject().mapNotNull { (projectId, doc) ->
-            val row = rows[projectId]?.takeIf { it.state != BackupState.DELETE } ?: return@mapNotNull null
-            val missing = inDrive[driveFileName(projectId)].isNullOrEmpty()
-            if (missing && row.driveFileId != null && !ownsProject(account.uid, projectId)) {
-                // Deleted on another phone: a new backup would belong to nothing.
-                driveDao.forget(account.uid, projectId)
-                return@mapNotNull null
-            }
-            val file = File(doc.uriString)
-            val fingerprint = fileFingerprint(file)
-            val current = row.fingerprint == fingerprint && row.documentId == doc.id
-            if (current && (row.state == BackupState.SKIPPED || row.state == BackupState.DONE && !missing)) {
-                return@mapNotNull null
-            }
-            if (file.length() > MAX_BACKUP_BYTES) {
-                driveDao.setState(account.uid, projectId, doc.id, BackupState.SKIPPED, fingerprint)
-                return@mapNotNull null
-            }
-            driveDao.setState(account.uid, projectId, doc.id, BackupState.PENDING, null)
-            projectId
-        }
+    /** Returns false if only this one file failed. Throws what concerns all of them. */
+    private inline fun attempt(action: () -> Unit): Boolean = try {
+        action()
+        true
+    } catch (e: DriveException) {
+        if (e is DriveSignedOutException || e.driveProblem() != DriveProblem.FAILED) throw e
+        Log.w(TAG, "One file failed: ${e.javaClass.simpleName}")
+        false
+    } catch (e: CloudRefusedException) {
+        false
     }
 
+    /**
+     * Compares every row with its file and with Drive, and returns the projects to upload, the smallest
+     * first. A row is only DONE while Drive holds the very version that was confirmed.
+     */
+    private suspend fun plan(account: DriveAccount, client: DriveApi, inDrive: Map<String, List<DriveFile>>): List<String> {
+        val uid = account.uid
+        val sizes = mutableMapOf<String, Long>()
+        for (row in driveDao.all(uid).filter { it.state != BackupState.DELETE }) {
+            val doc = dao.getDocumentById(row.documentId)?.takeIf { it.cloudProjectId == row.projectId } ?: continue
+            val file = File(doc.uriString).takeIf { it.length() > 0 } ?: continue
+            val newest = inDrive[driveFileName(row.projectId)].newest()
+            if (newest == null && row.driveFileId != null) {
+                if (row.state == BackupState.GONE) continue
+                if (cloud.sourceTypeOf(uid, row.projectId) == null) {
+                    // Deleted on another phone: a new backup would belong to nothing.
+                    driveDao.setState(uid, row.projectId, BackupState.GONE)
+                    continue
+                }
+            }
+            val unchanged = row.confirmedMd5 != null && row.fingerprint == fileFingerprint(file)
+            when {
+                unchanged && newest != null && newest.md5 == row.confirmedMd5 -> {
+                    driveDao.setState(uid, row.projectId, BackupState.DONE)
+                    if (doc.lock() != row.lockHash) attempt {
+                        client.setLock(newest.id, doc.lock())
+                        driveDao.setLock(uid, row.projectId, doc.lock())
+                    }
+                }
+                unchanged && newest != null -> driveDao.setState(uid, row.projectId, BackupState.CONFLICT)
+                file.length() > MAX_BACKUP_BYTES -> driveDao.setState(uid, row.projectId, BackupState.SKIPPED)
+                else -> {
+                    driveDao.setState(uid, row.projectId, BackupState.PENDING)
+                    sizes[row.projectId] = file.length()
+                }
+            }
+        }
+        return sizes.entries.sortedBy { it.value }.map { it.key }
+    }
+
+    private fun List<DriveFile>?.newest() = this?.maxByOrNull { it.modifiedTime }
+
+    private fun PdfDocumentEntity.lock() = lockHash.takeIf { isLocked }
+
     /** Returns false if the document is left out for now because it failed before. */
-    private suspend fun backUp(account: DriveAccount, projectId: String, client: DriveApi, existing: List<DriveFile>): Boolean {
+    private suspend fun backUp(account: DriveAccount, projectId: String, client: DriveApi): Boolean {
+        val uid = account.uid
         // Read again: it may have been deleted or changed since the pass was planned.
-        val row = driveDao.find(account.uid, projectId)?.takeIf { it.state == BackupState.PENDING } ?: return true
+        val row = driveDao.find(uid, projectId)?.takeIf { it.state == BackupState.PENDING } ?: return true
         val doc = dao.getDocumentById(row.documentId) ?: return true
         val file = File(doc.uriString).takeIf { it.length() > 0 } ?: return true
         val fingerprint = fileFingerprint(file)
-        val key = "${account.uid}/$projectId"
+        val key = "$uid/$projectId"
         if (backoff.isWaiting(key, fingerprint)) return false
 
         val stored = try {
             val context = currentCoroutineContext()
             val pdf = LocalPdf.read(file) { context.ensureActive() }
-            val newest = existing.maxByOrNull { it.modifiedTime }
+            // Right before the upload: another phone may have been faster.
+            val existing = client.list(driveFileName(projectId))
+            val newest = existing.newest()
             when {
-                newest == null -> client.upload(null, projectId, pdf)
-                newest.holds(pdf) -> newest
-                else -> try {
-                    client.upload(newest.id, projectId, pdf)
-                } catch (e: DriveNotFoundException) {
-                    client.upload(null, projectId, pdf)
+                newest == null -> client.upload(null, projectId, pdf, doc.lock())
+                newest.holds(pdf) -> {
+                    deleteCopies(client, existing, newest)
+                    if (doc.isLocked && newest.lockHash != doc.lock()) client.setLock(newest.id, doc.lock())
+                    newest
                 }
+                row.confirmedMd5 != null && newest.md5 == row.confirmedMd5 -> {
+                    deleteCopies(client, existing, newest)
+                    try {
+                        client.upload(newest.id, projectId, pdf, doc.lock())
+                    } catch (e: DriveNotFoundException) {
+                        client.upload(null, projectId, pdf, doc.lock())
+                    }
+                }
+                pdf.md5 == row.confirmedMd5 -> {
+                    // Unchanged here, whatever the time of the file says, and different there.
+                    driveDao.setConfirmed(uid, projectId, fingerprint, row.driveFileId ?: newest.id, pdf.md5, row.lockHash)
+                    driveDao.setState(uid, projectId, BackupState.CONFLICT)
+                    return true
+                }
+                // Two versions, and no way to tell which one the user wants: both are kept.
+                else -> return backUp(account, cloud.giveOwnProject(uid, doc), client)
             }
         } catch (e: DriveException) {
             if (e !is DriveSignedOutException && e.driveProblem() == DriveProblem.FAILED) backoff.failed(key, fingerprint)
             throw e
         }
         backoff.succeeded(key)
-        for (duplicate in existing) if (duplicate.id != stored.id) client.delete(duplicate.id)
-        if (fileFingerprint(file) == fingerprint) {
-            driveDao.markDone(account.uid, projectId, doc.id, fingerprint, stored.id)
-        } else {
-            // Replaced meanwhile. The change has asked for another pass.
-            driveDao.setDriveFile(account.uid, projectId, stored.id)
-        }
+        // Replaced meanwhile: the change has asked for another pass, which may update what is there now.
+        val state = if (fileFingerprint(file) == fingerprint) BackupState.DONE else BackupState.PENDING
+        driveDao.confirm(uid, projectId, fingerprint, stored.id, stored.md5, doc.lock(), state)
         return true
+    }
+
+    /** Deletes files that hold just what [kept] holds. One with anything else in it stays. */
+    private suspend fun deleteCopies(client: DriveApi, existing: List<DriveFile>, kept: DriveFile) {
+        for (copy in existing) if (copy.id != kept.id && copy.hasSameContentAs(kept)) attempt { client.delete(copy.id) }
     }
 
     companion object {
@@ -238,11 +323,15 @@ class DriveBackupEngine internal constructor(
             val app = context.applicationContext
             val database = FolioDatabase.getInstance(app)
             val authorizer = driveAuthorizer(app)
+            val prefs = AppPreferencesRepository(app)
             return DriveBackupEngine(
-                database.pdfDao(), database.driveBackupDao(), AppPreferencesRepository(app),
+                database.pdfDao(), database.driveBackupDao(), prefs,
                 clientFor = { DriveClient(it, authorizer) },
                 currentAccount = DriveSession::current,
-                ownsProject = { uid, projectId -> CloudSyncRepository(app).hasProject(uid, projectId) }
+                cloud = CloudDocuments(
+                    PdfRepository(app, database.pdfDao()), database.pdfDao(), database.driveBackupDao(), prefs,
+                    FirestoreProjectStore(CloudSyncRepository(app))
+                )
             )
         }
     }

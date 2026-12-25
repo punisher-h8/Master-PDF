@@ -9,8 +9,14 @@ enum class BackupState {
     /** In Drive, as the version with the recorded fingerprint. */
     DONE,
 
-    /** The version with the recorded fingerprint is too large to be backed up. */
+    /** Too large to be backed up. */
     SKIPPED,
+
+    /** Drive holds another version than the one this phone last confirmed there. Neither is touched. */
+    CONFLICT,
+
+    /** The project was deleted on another phone. The document here is kept, but not backed up again. */
+    GONE,
 
     /** The project was deleted, and its Drive file has to go too. */
     DELETE
@@ -25,9 +31,13 @@ data class DriveBackupEntity(
     val uid: String,
     val projectId: String,
     val documentId: Long,
-    /** Size and time of the file that was handled last. */
+    /** Size and time of the local file whose content was last confirmed to be in Drive. */
     val fingerprint: String?,
     val driveFileId: String?,
+    /** Drive's own checksum of that content. Null if this phone never confirmed any. */
+    val confirmedMd5: String?,
+    /** The document's lock that Drive was last told about. */
+    val lockHash: String?,
     val state: BackupState,
     val updatedAt: Long = System.currentTimeMillis()
 )

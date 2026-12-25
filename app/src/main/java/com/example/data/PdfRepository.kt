@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import com.example.cloud.CloudPdfProject
 import com.example.drive.DriveBackupDao
 import com.example.drive.DriveBackupScheduler
+import com.example.drive.DriveFile
 import com.example.drive.fileFingerprint
 import com.example.ocr.PdfArabicOcrEngine
 import com.example.ocr.ocrExtractText
@@ -313,7 +314,7 @@ class PdfRepository(
      * Moves a PDF from the user's Drive into the library and returns the id of its document. A document
      * that only lost its file gets it back. Throws [UnreadablePdfException] if Android cannot open it.
      */
-    suspend fun addRestoredPdf(file: File, project: CloudPdfProject, uid: String, driveFileId: String): Long =
+    suspend fun addRestoredPdf(file: File, project: CloudPdfProject, uid: String, backup: DriveFile): Long =
         withContext(Dispatchers.IO) {
             val stored = PdfEngine.syncedPdfFile(context)
             var thumbnail: String? = null
@@ -344,7 +345,7 @@ class PdfRepository(
                 )
                 // A cancellation must not delete the file of a document that is already in the library.
                 withContext(NonCancellable) {
-                    val id = driveDao.saveRestored(uid, project.id, entity, fileFingerprint(stored), driveFileId)
+                    val id = driveDao.saveRestored(uid, project.id, entity, fileFingerprint(stored), backup)
                     added = true
                     if (old == null) restoreAnnotationsForProject(id, project)
                     PcSyncScheduler.requestSoon(context)

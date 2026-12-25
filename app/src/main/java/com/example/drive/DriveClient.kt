@@ -31,9 +31,13 @@ data class DriveFile(
     val size: Long,
     val md5: String?,
     val sha256: String?,
-    val modifiedTime: String
+    val modifiedTime: String,
+    /** Set if the document was locked with a password in the app. */
+    val lockHash: String? = null
 ) {
-    fun holds(pdf: LocalPdf) = size == pdf.size && md5 == pdf.md5 && sha256 == pdf.sha256
+    fun holds(pdf: LocalPdf) = size == pdf.size && md5 == pdf.md5
+
+    fun hasSameContentAs(other: DriveFile) = md5 != null && md5 == other.md5 && size == other.size
 }
 
 /** What the backup asks of Drive. Everything throws a [DriveException], or an IOException of the network. */
@@ -42,7 +46,10 @@ interface DriveApi {
     suspend fun list(name: String? = null): List<DriveFile>
 
     /** Creates the file of a project, or gives [existingId] the new content. */
-    suspend fun upload(existingId: String?, projectId: String, pdf: LocalPdf): DriveFile
+    suspend fun upload(existingId: String?, projectId: String, pdf: LocalPdf, lockHash: String? = null): DriveFile
+
+    /** Notes the lock of the document beside its file, or that it has none. */
+    suspend fun setLock(fileId: String, lockHash: String?)
 
     /** Writes the file to [target], which only exists afterwards if all of it arrived as it was uploaded. */
     suspend fun download(file: DriveFile, target: File)
@@ -122,6 +129,8 @@ class DriveClient internal constructor(
         }
     }
 
+    override suspend fun setLock(fileId: String, lockHash: String?) = Unit
+
     override suspend fun download(file: DriveFile, target: File) {
         val folder = target.absoluteFile.parentFile!!
         folder.mkdirs()
@@ -177,7 +186,7 @@ class DriveClient internal constructor(
         class Received(val next: Long) : Step
     }
 
-    override suspend fun upload(existingId: String?, projectId: String, pdf: LocalPdf): DriveFile {
+    override suspend fun upload(existingId: String?, projectId: String, pdf: LocalPdf, lockHash: String?): DriveFile {
         require(isProjectId(projectId)) { "Not a project id" }
         val key = "${account.uid}/$projectId/$existingId/${pdf.sha256}"
         var session = sessions[key]
@@ -191,7 +200,7 @@ class DriveClient internal constructor(
         while (true) {
             currentCoroutineContext().ensureActive()
             if (session == null) {
-                session = startSession(existingId, projectId, pdf)
+                session = startSession(existingId, projectId, pdf, lockHash)
                 sessions[key] = session
                 unsure = false
                 offset = 0
@@ -202,7 +211,7 @@ class DriveClient internal constructor(
                 when (val step = if (unsure) askProgress(session, token, pdf) else send(session, token, pdf, offset)) {
                     is Step.Done -> {
                         sessions.remove(key)
-                        if (!step.file.holds(pdf)) throw DriveChecksumException()
+                        if (!step.file.holds(pdf) || step.file.sha256 != pdf.sha256) throw DriveChecksumException()
                         return step.file
                     }
                     is Step.Received -> {
@@ -246,7 +255,7 @@ class DriveClient internal constructor(
         }
     }
 
-    private suspend fun startSession(existingId: String?, projectId: String, pdf: LocalPdf): URL {
+    private suspend fun startSession(existingId: String?, projectId: String, pdf: LocalPdf, lockHash: String?): URL {
         val metadata = JSONObject()
             .put("name", driveFileName(projectId))
             .put("mimeType", "application/pdf")

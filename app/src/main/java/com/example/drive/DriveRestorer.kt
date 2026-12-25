@@ -85,7 +85,7 @@ class DriveRestorer(
             try {
                 client.download(backup, temp)
                 if (currentAccount()?.uid != account.uid) return@withLock null
-                repository.addRestoredPdf(temp, project, account.uid, backup.id)
+                repository.addRestoredPdf(temp, project, account.uid, backup)
             } finally {
                 temp.delete()
             }

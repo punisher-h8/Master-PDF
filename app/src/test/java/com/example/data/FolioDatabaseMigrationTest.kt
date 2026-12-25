@@ -121,8 +121,9 @@ class FolioDatabaseMigrationTest {
             assertEquals(emptyList<DriveBackupEntity>(), dao.all("alice"))
             dao.claim("alice", "proj_1", 7)
             dao.claim("bob", "proj_1", 7)
-            dao.markDone("alice", "proj_1", 7, "10:1", "drive-id")
-            assertEquals(BackupState.DONE, dao.find("alice", "proj_1")!!.state)
+            dao.confirm("alice", "proj_1", "10:1", "drive-id", "md5", "lock")
+            val row = dao.find("alice", "proj_1")!!
+            assertEquals(DriveBackupEntity("alice", "proj_1", 7, "10:1", "drive-id", "md5", "lock", BackupState.DONE, row.updatedAt), row)
             assertEquals(BackupState.PENDING, dao.find("bob", "proj_1")!!.state)
         } finally {
             database.close()

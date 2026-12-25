@@ -1,11 +1,16 @@
 package com.example.drive
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.cloud.CloudDocuments
+import com.example.cloud.FakeProjectStore
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PdfDocumentEntity
+import com.example.data.PdfRepository
 import com.example.sync.RetryBackoff
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
@@ -16,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -44,7 +50,8 @@ class DriveBackupEngineTest {
     private val drives = mapOf("alice" to FakeDrive(), "bob" to FakeDrive())
     private val drive = drives.getValue("alice")
     private var account: DriveAccount? = alice
-    private var owns: suspend (String, String) -> Boolean = { uid, _ -> uid == "alice" }
+    private val store = FakeProjectStore()
+    private lateinit var cloud: CloudDocuments
     private lateinit var database: FolioDatabase
     private lateinit var engine: DriveBackupEngine
 
@@ -53,11 +60,13 @@ class DriveBackupEngineTest {
     @Before
     fun setUp() = runBlocking {
         database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
+        val repository = PdfRepository(context, database.pdfDao(), database.syncDao(), dao)
+        cloud = CloudDocuments(repository, database.pdfDao(), dao, prefs, store)
         engine = DriveBackupEngine(
             database.pdfDao(), dao, prefs,
             clientFor = { drives.getValue(it.uid) },
             currentAccount = { account },
-            ownsProject = { uid, project -> owns(uid, project) },
+            cloud = cloud,
             backoff = RetryBackoff { 0L }
         )
         prefs.clearDriveBackup("alice")
@@ -69,12 +78,15 @@ class DriveBackupEngineTest {
     fun tearDown() = database.close()
 
     private suspend fun addDocument(
-        project: String?, text: String = "%PDF1 $project", locked: Boolean = false, claimedBy: String? = "alice"
+        project: String?, text: String = "%PDF1 $project", locked: Boolean = false, claimedBy: String? = "alice",
+        type: String = "IMPORTED", projectType: String = type, body: String? = null, title: String = "Secret title"
     ): PdfDocumentEntity {
+        if (project != null) store.projects[(claimedBy ?: "alice") to project] = projectType
         val file = folder.newFile().apply { writeText(text) }
         val doc = PdfDocumentEntity(
-            title = "Secret title", uriString = file.path, isLocalFile = true, fileSizeBytes = file.length(),
-            pageCount = 1, cloudProjectId = project, isLocked = locked, protectedExportPath = "/nowhere".takeIf { locked }
+            title = title, sourceType = type, editableBody = body, uriString = file.path, isLocalFile = true, fileSizeBytes = file.length(),
+            pageCount = 1, cloudProjectId = project, isLocked = locked, lockHash = LOCK.takeIf { locked },
+            protectedExportPath = "/nowhere".takeIf { locked }
         )
         val id = database.pdfDao().insertDocument(doc)
         if (project != null && claimedBy != null) dao.claim(claimedBy, project, id)
@@ -94,7 +106,6 @@ class DriveBackupEngineTest {
     fun newDocuments_areUploaded_onceOnly() = runBlocking {
         addDocument("p1")
         addDocument("p2", "locked original", locked = true)
-        addDocument(null)
         assertEquals(PassResult.DONE, engine.runOnce())
         assertEquals("%PDF1 p1", drive.text("p1"))
         // The original, not the protected copy.
@@ -120,13 +131,18 @@ class DriveBackupEngineTest {
     }
 
     @Test
-    fun duplicatesInDrive_leaveTheNewest() = runBlocking {
-        drive.put("p1", "older")
-        val newest = drive.put("p1", "newer")
-        addDocument("p1")
+    fun aDuplicateInDrive_isOnlyDeleted_ifItHoldsTheSame() = runBlocking {
+        val doc = addDocument("p1")
         engine.runOnce()
-        assertEquals(newest.id, drive.files.keys.single())
-        assertEquals("%PDF1 p1", drive.text("p1"))
+        // Another upload of the same, and a different version from before.
+        val other = drive.put("p1", "something else")
+        val copy = drive.put("p1", "%PDF1 p1")
+        change(doc, "%PDF1 changed")
+        engine.runOnce()
+        assertEquals(setOf("something else", "%PDF1 changed"), drive.all("p1").toSet())
+        assertTrue(other.id in drive.files.keys)
+        assertEquals(2, drive.files.size)
+        assertTrue(copy.id in drive.files.keys)
     }
 
     @Test
@@ -225,7 +241,7 @@ class DriveBackupEngineTest {
     fun anOwnerThatCannotBeAsked_holdsUpNothingElse() = runBlocking {
         addDocument("p1", claimedBy = null)
         addDocument("p2")
-        owns = { _, _ -> throw IOException("Firestore is offline") }
+        store.down = IOException("Firestore is offline")
         assertEquals(PassResult.RETRY, engine.runOnce())
         assertEquals("%PDF1 p2", drive.text("p2"))
         assertNull(state("p1"))
@@ -373,19 +389,266 @@ class DriveBackupEngineTest {
         assertEquals("%PDF1 p1", drive.text("p1"))
 
         drive.files.clear()
-        owns = { _, _ -> false }
+        store.projects.clear()
         engine.runOnce()
         assertTrue(drive.files.isEmpty())
+        assertEquals(BackupState.GONE, state("p1"))
+        // It is not asked about again and again.
+        val questions = store.questions
+        engine.runOnce()
+        assertEquals(questions, store.questions)
+        assertEquals("%PDF1 p1", File(database.pdfDao().getDocumentByCloudId("p1")!!.uriString).readText())
+    }
+
+    // Never over a version that this phone did not confirm
+
+    @Test
+    fun aVersionFromAnotherPhone_isNotOverwritten_whenBothChanged() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        drive.files.clear()
+        drive.put("p1", "%PDF1 from the other phone")
+        change(doc, "%PDF1 changed here")
+        engine.runOnce()
+        assertEquals("%PDF1 from the other phone", drive.text("p1"))
+        // The local one lives on as a project of its own.
+        val own = database.pdfDao().getDocumentById(doc.id)!!.cloudProjectId!!
+        assertNotEquals("p1", own)
+        assertEquals("%PDF1 changed here", drive.text(own))
+        assertEquals(BackupState.DONE, state(own))
+        assertNull(state("p1"))
+        assertTrue("alice" to own in store.projects)
+        assertTrue("alice" to "p1" in store.projects)
+        assertTrue(drive.deleted.isEmpty())
+    }
+
+    @Test
+    fun aDocumentThatWasNeverConfirmed_doesNotOverwriteWhatIsThere() = runBlocking {
+        drive.put("p1", "%PDF1 the real one")
+        val doc = addDocument("p1", "%PDF1 something else", claimedBy = null)
+        engine.runOnce()
+        assertEquals("%PDF1 the real one", drive.text("p1"))
+        assertEquals("%PDF1 something else", drive.text(database.pdfDao().getDocumentById(doc.id)!!.cloudProjectId!!))
+    }
+
+    @Test
+    fun aStaleCopy_isLeftAlone_andSoIsDrive() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        drive.files.clear()
+        drive.put("p1", "%PDF1 newer, from the other phone")
+        engine.runOnce()
+        engine.runOnce()
+        assertEquals(BackupState.CONFLICT, state("p1"))
+        assertEquals("%PDF1 newer, from the other phone", drive.text("p1"))
+        assertEquals("p1", database.pdfDao().getDocumentById(doc.id)!!.cloudProjectId)
+        assertEquals(1, drive.uploads.size)
+        // Only the time of the file changed, not the file.
+        File(doc.uriString).setLastModified(1_000_000)
+        engine.runOnce()
+        assertEquals(BackupState.CONFLICT, state("p1"))
+        assertEquals(1, drive.uploads.size)
+        // The other phone went back to it.
+        drive.files.clear()
+        drive.put("p1", "%PDF1 p1")
+        engine.runOnce()
+        assertEquals(BackupState.DONE, state("p1"))
+    }
+
+    @Test
+    fun driveIsAskedAgain_rightBeforeTheUpload() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        change(doc, "%PDF1 changed here")
+        var first = true
+        drive.afterList = {
+            if (first) {
+                first = false
+                drive.files.clear()
+                drive.put("p1", "%PDF1 from the other phone")
+            }
+        }
+        engine.runOnce()
+        assertEquals("%PDF1 from the other phone", drive.text("p1"))
+    }
+
+    @Test
+    fun theFakeTextPdfsOfOldVersions_areNeverBackedUp() = runBlocking {
+        drive.put("p1", "%PDF1 the real one")
+        addDocument("p1", claimedBy = null, type = "CREATED", projectType = "SCANNED", body = "text found by OCR")
+        addDocument(
+            "p2", claimedBy = null, type = "CREATED",
+            body = "Project restored from Master PDF Cloud\n\nTitle: x\nSource: CREATED\nOriginal Pages: 3"
+        )
+        val real = addDocument("p3", claimedBy = null, type = "CREATED", body = "my own text")
+        engine.runOnce()
+        assertEquals("%PDF1 the real one", drive.text("p1"))
+        assertNull(state("p1"))
+        assertNull(state("p2"))
+        assertEquals(listOf("p3"), drive.uploads.map { it.projectId })
+        assertEquals(real.id, dao.find("alice", "p3")!!.documentId)
+    }
+
+    @Test
+    fun twoPhones_neverLoseAVersion() = runBlocking {
+        val doc = addDocument("p1")
+        engine.runOnce()
+        val seen = mutableSetOf("%PDF1 p1")
+        for (round in 1..3) {
+            // The other phone updates in place.
+            val file = drive.files.values.first { it.first.name == "p1.pdf" }.first
+            drive.files.remove(file.id)
+            drive.put("p1", "%PDF1 theirs $round")
+            change(doc, "%PDF1 ours $round")
+            engine.runOnce()
+            seen += "%PDF1 ours $round"
+            assertTrue(drive.files.values.any { it.second.decodeToString() == "%PDF1 theirs $round" })
+            assertTrue(drive.files.values.any { it.second.decodeToString() == "%PDF1 ours $round" })
+        }
+    }
+
+    // Documents that share a project
+
+    @Test
+    fun aRewrittenDraft_keepsItsProject_andTheEarlierPdfGetsItsOwn() = runBlocking {
+        val first = addDocument("p1", "%PDF1 first")
+        engine.runOnce()
+        val second = addDocument("p1", "%PDF1 rewritten")
+        engine.runOnce()
+        engine.runOnce()
+        assertEquals("%PDF1 rewritten", drive.text("p1"))
+        assertEquals("p1", database.pdfDao().getDocumentById(second.id)!!.cloudProjectId)
+        val own = database.pdfDao().getDocumentById(first.id)!!.cloudProjectId!!
+        assertNotEquals("p1", own)
+        assertEquals("%PDF1 first", drive.text(own))
+        assertEquals(3, drive.uploads.size)
+    }
+
+    @Test
+    fun aRewrittenDraft_waits_untilTheEarlierPdfHasAPlace() = runBlocking {
+        addDocument("p1", "%PDF1 first", title = "first")
+        engine.runOnce()
+        addDocument("p1", "%PDF1 rewritten")
+        store.refused += "first"
+        engine.runOnce()
+        assertEquals("%PDF1 first", drive.text("p1"))
+        assertEquals(DriveProblem.FAILED, problem())
+    }
+
+    @Test
+    fun aDocumentWhoseRowPointsToADeletedOne_takesItsPlace() = runBlocking {
+        val first = addDocument("p1", "%PDF1 first", claimedBy = null)
+        dao.claim("alice", "p1", 999)
+        engine.runOnce()
+        assertEquals(first.id, dao.find("alice", "p1")!!.documentId)
+        assertEquals("%PDF1 first", drive.text("p1"))
+    }
+
+    // Linking
+
+    @Test
+    fun documentsWithoutAProject_areLinkedFirst() = runBlocking {
+        val doc = addDocument(null, "%PDF1 new")
+        engine.runOnce()
+        val id = database.pdfDao().getDocumentById(doc.id)!!.cloudProjectId!!
+        assertEquals("%PDF1 new", drive.text(id))
+        assertEquals("IMPORTED", store.projects["alice" to id])
+    }
+
+    @Test
+    fun aDocumentThatCannotBeLinked_isAProblem_butHoldsUpNothing() = runBlocking {
+        addDocument(null, "%PDF1 refused", title = "refused")
+        addDocument("p2")
+        store.refused += "refused"
+        assertEquals(PassResult.DONE, engine.runOnce())
+        assertEquals("%PDF1 p2", drive.text("p2"))
+        assertEquals(DriveProblem.FAILED, problem())
+
+        store.refused.clear()
+        store.down = IOException("offline")
+        assertEquals(PassResult.RETRY, engine.runOnce())
+        assertEquals(DriveProblem.OFFLINE, problem())
+    }
+
+    // Order, deletions and locks
+
+    @Test
+    fun theSmallestFile_goesFirst() = runBlocking {
+        addDocument("p1", "%PDF1 " + "x".repeat(500))
+        addDocument("p2", "%PDF1 x")
+        addDocument("p3", "%PDF1 " + "x".repeat(50))
+        engine.runOnce()
+        assertEquals(listOf("p2", "p3", "p1"), drive.uploads.map { it.projectId })
+    }
+
+    @Test
+    fun aRefusedDeletion_doesNotEndThePass() = runBlocking {
+        addDocument("p1")
+        addDocument("p2")
+        engine.runOnce()
+        drive.undeletable += drive.files.values.first { it.first.name == "p1.pdf" }.first.id
+        dao.queueDeletion("alice", "p1")
+        dao.queueDeletion("alice", "p2")
+        addDocument("p3")
+        assertEquals(PassResult.DONE, engine.runOnce())
+        assertEquals(BackupState.DELETE, state("p1"))
+        assertNull(state("p2"))
+        assertEquals("%PDF1 p3", drive.text("p3"))
+        assertEquals(DriveProblem.FAILED, problem())
+        drive.undeletable.clear()
+        engine.runOnce()
+        assertNull(state("p1"))
+        assertNull(problem())
+    }
+
+    @Test
+    fun aDeletionOfSomeoneWhoNeverUsedDrive_isForgotten() = runBlocking {
+        prefs.clearDriveBackup("alice")
+        dao.queueDeletion("alice", "p1")
+        val screen = PendingIntent.getActivity(context, 0, Intent("consent"), PendingIntent.FLAG_IMMUTABLE)
+        // The account may only be missing for now: that says nothing.
+        drive.down = DrivePermissionException()
+        engine.runOnce()
+        assertEquals(BackupState.DELETE, state("p1"))
+        // Google would have to ask, so the app never had access and no phone made a backup.
+        drive.down = DrivePermissionException(screen)
+        engine.runOnce()
         assertNull(state("p1"))
     }
 
     @Test
-    fun twoDocumentsOfOneProject_doNotTakeTurns() = runBlocking {
-        addDocument("p1", "%PDF1 first")
-        addDocument("p1", "%PDF1 rewritten")
+    fun aLock_isNotedInDrive_withoutSendingTheFileAgain() = runBlocking {
+        val doc = addDocument("p1", locked = true)
         engine.runOnce()
+        fun lock() = drive.files.values.single().first.lockHash
+        assertEquals(LOCK, lock())
+        database.pdfDao().updateDocumentLock(doc.id, false, null, null)
         engine.runOnce()
-        assertEquals("%PDF1 rewritten", drive.text("p1"))
+        assertNull(lock())
         assertEquals(1, drive.uploads.size)
+        // Another phone's lock is not undone by one that changed nothing.
+        val id = drive.files.keys.single()
+        drive.setLock(id, "theirs")
+        engine.runOnce()
+        assertEquals("theirs", lock())
+    }
+
+    @Test
+    fun aFileChangedWhileItsUploadIsBeingNoted_isUploadedAgain() = runBlocking {
+        val doc = addDocument("p1")
+        drive.beforeUpload = { change(doc, "%PDF1 changed meanwhile") }
+        engine.runOnce()
+        assertEquals(BackupState.PENDING, state("p1"))
+        // What did arrive is known, so the next pass may replace it.
+        assertNotNull(dao.find("alice", "p1")!!.confirmedMd5)
+        drive.beforeUpload = {}
+        engine.runOnce()
+        assertEquals(BackupState.DONE, state("p1"))
+        assertEquals("%PDF1 changed meanwhile", drive.text("p1"))
+        assertEquals("p1", database.pdfDao().getDocumentById(doc.id)!!.cloudProjectId)
+    }
+
+    private companion object {
+        val LOCK = "a".repeat(32) + ":" + "b".repeat(64)
     }
 }

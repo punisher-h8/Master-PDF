@@ -91,13 +91,16 @@ import androidx.navigation.navArgument
 import com.example.audio.PdfReadAloudManager
 import com.example.audio.UiSoundFeedbackEngine
 import com.example.audio.UiSoundType
+import com.example.cloud.CloudDocuments
 import com.example.cloud.CloudPdfProject
 import com.example.cloud.CloudSyncRepository
+import com.example.cloud.FirestoreProjectStore
 import com.example.cloud.authStateFlow
 import com.example.cloud.signOutFromGoogle
 import com.example.data.AppLanguage
 import com.example.data.AppPreferencesRepository
 import com.example.data.AppearanceSettings
+import com.example.data.FolioDatabase
 import com.example.data.PdfDocumentEntity
 import com.example.data.PdfRepository
 import com.example.ui.components.LocalUiSoundEngine
@@ -275,6 +278,13 @@ fun MasterPdfRoot(
     val cloudRepository = remember(context.applicationContext) {
         CloudSyncRepository(context.applicationContext)
     }
+    val cloudDocuments = remember(cloudRepository) {
+        val database = FolioDatabase.getInstance(context.applicationContext)
+        CloudDocuments(
+            pdfRepository, database.pdfDao(), database.driveBackupDao(), preferencesRepository,
+            FirestoreProjectStore(cloudRepository)
+        )
+    }
 
     val appearanceSettings by preferencesRepository.settingsFlow
         .collectAsStateWithLifecycle(initialValue = AppearanceSettings())
@@ -339,6 +349,7 @@ fun MasterPdfRoot(
                         repository = pdfRepository,
                         cloudRepository = cloudRepository,
                         preferencesRepository = preferencesRepository,
+                        cloudDocuments = cloudDocuments,
                         currentUserId = user?.uid,
                         userDisplayName = user?.displayName?.takeIf { it.isNotBlank() }
                             ?: user?.email?.substringBefore("@"),

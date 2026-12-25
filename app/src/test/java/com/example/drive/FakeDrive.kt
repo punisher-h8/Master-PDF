@@ -15,14 +15,17 @@ class FakeDrive : DriveApi {
 
     /** Thrown by every request while set. */
     var down: Throwable? = null
+    /** Files that cannot be deleted. */
+    val undeletable = mutableSetOf<String>()
+    var afterList: suspend (String?) -> Unit = {}
     var beforeUpload: suspend (String) -> Unit = {}
     var beforeDownload: suspend (DriveFile) -> Unit = {}
 
-    fun put(projectId: String, text: String): DriveFile {
+    fun put(projectId: String, text: String, lockHash: String? = null): DriveFile {
         val bytes = text.toByteArray()
         val file = DriveFile(
             "f${++clock}", "$projectId.pdf", bytes.size.toLong(), hex("MD5", bytes), hex("SHA-256", bytes),
-            "2026-01-01T00:00:%02d.000Z".format(clock)
+            "2026-01-01T00:00:%02d.000Z".format(clock), lockHash
         )
         files[file.id] = file to bytes
         return file
@@ -30,18 +33,26 @@ class FakeDrive : DriveApi {
 
     fun text(projectId: String) = files.values.single { it.first.name == "$projectId.pdf" }.second.decodeToString()
 
+    fun all(projectId: String) = files.values.filter { it.first.name == "$projectId.pdf" }.map { it.second.decodeToString() }
+
     override suspend fun list(name: String?): List<DriveFile> {
         lists++
         down?.let { throw it }
-        return files.values.map { it.first }.filter { name == null || it.name == name }
+        return files.values.map { it.first }.filter { name == null || it.name == name }.also { afterList(name) }
     }
 
-    override suspend fun upload(existingId: String?, projectId: String, pdf: LocalPdf): DriveFile {
+    override suspend fun setLock(fileId: String, lockHash: String?) {
+        down?.let { throw it }
+        val (file, bytes) = files[fileId] ?: throw DriveNotFoundException()
+        files[fileId] = file.copy(lockHash = lockHash) to bytes
+    }
+
+    override suspend fun upload(existingId: String?, projectId: String, pdf: LocalPdf, lockHash: String?): DriveFile {
         uploads += Upload(existingId, projectId, pdf.file.readText())
         beforeUpload(projectId)
         down?.let { throw it }
         if (existingId != null && existingId !in files) throw DriveNotFoundException()
-        val made = put(projectId, pdf.file.readText())
+        val made = put(projectId, pdf.file.readText(), lockHash)
         if (existingId == null) return made
         val (file, bytes) = files.remove(made.id)!!
         return file.copy(id = existingId).also { files[existingId] = it to bytes }
@@ -56,6 +67,7 @@ class FakeDrive : DriveApi {
 
     override suspend fun delete(fileId: String) {
         down?.let { throw it }
+        if (fileId in undeletable) throw DriveRejectedException("HTTP 403")
         deleted += fileId
         files.remove(fileId)
     }

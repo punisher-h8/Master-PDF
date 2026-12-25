@@ -43,6 +43,8 @@ abstract class FolioDatabase : RoomDatabase() {
                         `documentId` INTEGER NOT NULL,
                         `fingerprint` TEXT,
                         `driveFileId` TEXT,
+                        `confirmedMd5` TEXT,
+                        `lockHash` TEXT,
                         `state` TEXT NOT NULL,
                         `updatedAt` INTEGER NOT NULL,
                         PRIMARY KEY(`uid`, `projectId`)

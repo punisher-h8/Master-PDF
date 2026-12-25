@@ -8,7 +8,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.cloud.CloudDocuments
 import com.example.cloud.CloudPdfProject
+import com.example.cloud.FakeProjectStore
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PdfRepository
@@ -65,7 +67,8 @@ class DriveBackupViewModelTest {
     private val work = DriveBackupWork(scope)
     private val projects = MutableStateFlow<List<CloudPdfProject>>(emptyList())
     private val wifi = MutableStateFlow(true)
-    private val store = ViewModelStore()
+    private val models = ViewModelStore()
+    private val store = FakeProjectStore()
     private var granted = true
     private lateinit var database: FolioDatabase
     private lateinit var repository: PdfRepository
@@ -79,7 +82,8 @@ class DriveBackupViewModelTest {
         val driveDao = database.driveBackupDao()
         repository = PdfRepository(context, database.pdfDao(), database.syncDao(), driveDao)
         engine = DriveBackupEngine(
-            database.pdfDao(), driveDao, prefs, { drive }, { account }, { _, _ -> true }, RetryBackoff { 0L }
+            database.pdfDao(), driveDao, prefs, { drive }, { account },
+            CloudDocuments(repository, database.pdfDao(), driveDao, prefs, store), RetryBackoff { 0L }
         )
         runBlocking { prefs.clearDriveBackup("alice") }
         val screen = PendingIntent.getActivity(context, 0, Intent("consent"), PendingIntent.FLAG_IMMUTABLE)
@@ -89,7 +93,7 @@ class DriveBackupViewModelTest {
 
     @After
     fun tearDown() {
-        store.clear()
+        models.clear()
         scope.cancel()
         database.close()
         Dispatchers.resetMain()
@@ -104,7 +108,7 @@ class DriveBackupViewModelTest {
                 authorizer, work, projects, wifi
             ) as T
         }
-        return ViewModelProvider(store, factory)[key, DriveBackupViewModel::class.java]
+        return ViewModelProvider(models, factory)[key, DriveBackupViewModel::class.java]
     }
 
     private fun DriveBackupViewModel.await(what: (DriveBackupUiState) -> Boolean): DriveBackupUiState =
@@ -265,7 +269,7 @@ class DriveBackupViewModelTest {
         wifi.value = true
         vm.restoreAll()
         vm.await { it.progress == DriveRestoreProgress(1, 2) }
-        store.clear()
+        models.clear()
         gate.complete(Unit)
         val again = viewModel("again")
         val state = again.await { it.activity == null && it.restorable == 0 }

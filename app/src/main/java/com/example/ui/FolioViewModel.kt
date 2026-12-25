@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.cloud.CloudBookmark
+import com.example.cloud.CloudDocuments
 import com.example.cloud.CloudPdfProject
 import com.example.cloud.CloudSyncRepository
 import com.example.data.AiProvider
@@ -53,7 +54,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.File
 
 sealed interface CloudUiState<out T> {
     data object SignedOut : CloudUiState<Nothing>
@@ -82,6 +82,7 @@ class FolioViewModel(
     private val repository: PdfRepository,
     private val cloudRepository: CloudSyncRepository,
     private val preferencesRepository: AppPreferencesRepository,
+    private val cloudDocuments: CloudDocuments,
     val currentUserId: String?,
     val userDisplayName: String?,
     val userEmail: String?
@@ -632,27 +633,13 @@ class FolioViewModel(
         watermarkText: String? = null
     ) {
         val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
-        val result = cloudRepository.upsertProject(
-            userId = uid,
-            existingProjectId = doc.cloudProjectId,
-            title = doc.title,
-            subtitle = doc.subtitle,
-            sourceType = doc.sourceEnum(),
-            pageCount = doc.pageCount,
-            lastReadPage = doc.lastReadPage,
-            favorite = doc.isFavorite,
-            paperStyle = paperStyle,
-            pageSize = pageSize,
-            editableBody = doc.editableBody,
-            watermarkText = watermarkText,
-            localFileName = File(doc.uriString).name,
-            fileSizeBytes = doc.fileSizeBytes
-        )
-        result.onSuccess { cloudId ->
-            if (doc.cloudProjectId != cloudId) {
-                repository.linkCloudProjectId(doc.id, cloudId)
-            }
-            repository.linkDriveBackup(uid, cloudId, doc.id)
+        try {
+            cloudDocuments.sync(uid, doc, paperStyle, pageSize, watermarkText)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // It is tried again at the next start and before the next backup.
+            Log.w("FolioVM", "Document not linked: ${e.javaClass.simpleName}")
         }
     }
 
@@ -921,12 +908,7 @@ class FolioViewModel(
     fun deleteCloudProject(projectId: String) {
         viewModelScope.launch {
             val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return@launch
-            // First: the rest waits for the connection.
-            repository.queueDriveDeletion(uid, projectId)
-            cloudRepository.deleteProject(uid, projectId)
-            repository.getDocumentByCloudId(projectId)?.let { local ->
-                repository.deleteDocument(local)
-            }
+            cloudDocuments.deleteProject(uid, projectId)
         }
     }
 
@@ -982,11 +964,7 @@ class FolioViewModel(
 
     fun deleteDocument(doc: PdfDocumentEntity) {
         viewModelScope.launch {
-            val uid = currentUserId?.takeIf { it.isNotBlank() }
-            // First, so that a crash cannot leave the Drive file behind.
-            if (uid != null) doc.cloudProjectId?.let { repository.queueDriveDeletion(uid, it) }
-            repository.deleteDocument(doc)
-            if (uid != null) doc.cloudProjectId?.let { cloudRepository.deleteProject(uid, it) }
+            cloudDocuments.deleteDocument(currentUserId?.takeIf { it.isNotBlank() }, doc)
         }
     }
 
@@ -1052,6 +1030,7 @@ class FolioViewModelFactory(
     private val repository: PdfRepository,
     private val cloudRepository: CloudSyncRepository,
     private val preferencesRepository: AppPreferencesRepository,
+    private val cloudDocuments: CloudDocuments,
     private val currentUserId: String?,
     private val userDisplayName: String?,
     private val userEmail: String?
@@ -1063,6 +1042,7 @@ class FolioViewModelFactory(
                 repository = repository,
                 cloudRepository = cloudRepository,
                 preferencesRepository = preferencesRepository,
+                cloudDocuments = cloudDocuments,
                 currentUserId = currentUserId,
                 userDisplayName = userDisplayName,
                 userEmail = userEmail

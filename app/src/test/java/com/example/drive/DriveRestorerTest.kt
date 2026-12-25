@@ -3,7 +3,9 @@ package com.example.drive
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.cloud.CloudDocuments
 import com.example.cloud.CloudPdfProject
+import com.example.cloud.FakeProjectStore
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PdfRepository
@@ -66,7 +68,7 @@ class DriveRestorerTest {
         assertEquals(listOf("Title p1", 3, "p1", "SCANNED", true, 1), listOf(doc.title, doc.pageCount, doc.cloudProjectId, doc.sourceType, doc.isFavorite, doc.lastReadPage))
         assertEquals("strokes", database.pdfDao().getAnnotationsForDocument(doc.id).single().strokesPayload)
         val row = database.driveBackupDao().find("alice", "p1")!!
-        assertEquals(DriveBackupEntity("alice", "p1", doc.id, fileFingerprint(File(doc.uriString)), newest.id, BackupState.DONE, row.updatedAt), row)
+        assertEquals(DriveBackupEntity("alice", "p1", doc.id, fileFingerprint(File(doc.uriString)), newest.id, newest.md5, null, BackupState.DONE, row.updatedAt), row)
         // A name that never comes from a title or a project.
         assertTrue(File(doc.uriString).name.startsWith("pc-"))
 
@@ -82,7 +84,9 @@ class DriveRestorerTest {
         drive.put("p1", "%PDF1 x")
         restorer.restore(alice, project("p1"))
         val engine = DriveBackupEngine(
-            database.pdfDao(), database.driveBackupDao(), prefs, { drive }, { account }, { _, _ -> true }, RetryBackoff { 0L }
+            database.pdfDao(), database.driveBackupDao(), prefs, { drive }, { account },
+            CloudDocuments(repository, database.pdfDao(), database.driveBackupDao(), prefs, FakeProjectStore()),
+            RetryBackoff { 0L }
         )
         engine.runOnce()
         assertTrue(drive.uploads.isEmpty())

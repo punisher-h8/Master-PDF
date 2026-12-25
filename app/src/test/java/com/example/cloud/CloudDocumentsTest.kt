@@ -1,0 +1,205 @@
+package com.example.cloud
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppPreferencesRepository
+import com.example.data.FolioDatabase
+import com.example.data.InkStroke
+import com.example.data.NormalizedPoint
+import com.example.data.PdfDocumentEntity
+import com.example.data.PdfRepository
+import com.example.drive.BackupState
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class CloudDocumentsTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val prefs = AppPreferencesRepository(context)
+    private val store = FakeProjectStore()
+    private lateinit var database: FolioDatabase
+    private lateinit var repository: PdfRepository
+    private lateinit var cloud: CloudDocuments
+    private val dao get() = database.pdfDao()
+    private val driveDao get() = database.driveBackupDao()
+
+    @Before
+    fun setUp() = runBlocking {
+        database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
+        repository = PdfRepository(context, dao, database.syncDao(), driveDao)
+        cloud = CloudDocuments(repository, dao, driveDao, prefs, store)
+        prefs.clearDriveBackup("alice")
+        prefs.setDriveBackupEnabled("alice", true)
+    }
+
+    @After
+    fun tearDown() = database.close()
+
+    private suspend fun add(
+        project: String?, claim: Boolean = project != null, type: String = "IMPORTED", projectType: String = type,
+        body: String? = null
+    ): PdfDocumentEntity {
+        val file = folder.newFile().apply { writeText("%PDF1") }
+        val doc = PdfDocumentEntity(
+            title = "t", uriString = file.path, isLocalFile = true, fileSizeBytes = 5, pageCount = 1,
+            cloudProjectId = project, sourceType = type, editableBody = body
+        )
+        val id = dao.insertDocument(doc)
+        if (project != null) store.projects["alice" to project] = projectType
+        if (claim) driveDao.claim("alice", project!!, id)
+        return doc.copy(id = id)
+    }
+
+    private suspend fun row(project: String) = driveDao.find("alice", project)
+    private suspend fun exists(doc: PdfDocumentEntity) = dao.getDocumentById(doc.id) != null
+
+    @Test
+    fun deletingADocument_deletesItsProjectAndBackup() = runBlocking {
+        val doc = add("p1")
+        driveDao.confirm("alice", "p1", "f", "drive", "md5", null)
+        cloud.deleteDocument("alice", doc)
+        assertFalse(exists(doc))
+        assertEquals(BackupState.DELETE, row("p1")!!.state)
+        assertTrue(store.projects.isEmpty())
+    }
+
+    @Test
+    fun deletingOneOfTwoDocumentsOfAProject_keepsTheProjectForTheOther() = runBlocking {
+        val first = add("p1")
+        val second = add("p1")
+        driveDao.confirm("alice", "p1", "f", "drive", "md5", null)
+        cloud.deleteDocument("alice", second)
+        assertFalse(exists(second))
+        assertTrue("alice" to "p1" in store.projects)
+        val row = row("p1")!!
+        assertEquals(BackupState.PENDING, row.state)
+        assertEquals(first.id, row.documentId)
+        assertEquals("md5", row.confirmedMd5)
+
+        cloud.deleteDocument("alice", first)
+        assertEquals(BackupState.DELETE, row("p1")!!.state)
+        assertTrue(store.projects.isEmpty())
+    }
+
+    @Test
+    fun deletingAProject_deletesEveryLocalCopy_withoutWaitingForTheCloud() = runBlocking {
+        val first = add("p1")
+        val second = add("p1")
+        store.onDelete = { awaitCancellation() } // Offline.
+        val deletion = launch { cloud.deleteProject("alice", "p1") }
+        delay(500)
+        assertFalse(exists(first))
+        assertFalse(exists(second))
+        assertEquals(BackupState.DELETE, row("p1")!!.state)
+        deletion.cancelAndJoin()
+    }
+
+    @Test
+    fun deletingAFakeTextPdf_keepsTheRealProjectAndItsBackup() = runBlocking {
+        val scan = add("p1", claim = false, type = "CREATED", projectType = "SCANNED")
+        val text = add(
+            "p2", claim = false, type = "CREATED",
+            body = "Project restored from Master PDF Cloud\n\nTitle: x\nSource: CREATED\nOriginal Pages: 3"
+        )
+        cloud.deleteDocument("alice", scan)
+        store.down = IOException("offline")
+        cloud.deleteDocument("alice", text)
+        assertFalse(exists(scan) || exists(text))
+        assertEquals(2, store.projects.size)
+        assertNull(row("p1"))
+        assertNull(row("p2"))
+    }
+
+    @Test
+    fun withoutAnyBackup_noDeletionIsRemembered() = runBlocking {
+        prefs.clearDriveBackup("alice")
+        val doc = add("p1")
+        cloud.deleteDocument("alice", doc)
+        assertNull(row("p1"))
+        assertTrue(store.projects.isEmpty())
+
+        // One that another phone may have backed up is remembered, until that can be told.
+        store.projects["alice" to "p2"] = "SCANNED"
+        cloud.deleteProject("alice", "p2")
+        assertEquals(BackupState.DELETE, row("p2")!!.state)
+    }
+
+    @Test
+    fun guests_onlyDeleteWhatIsOnThePhone() = runBlocking {
+        val doc = add("p1")
+        cloud.deleteDocument(null, doc)
+        assertFalse(exists(doc))
+        assertEquals(BackupState.PENDING, row("p1")!!.state)
+        assertEquals(1, store.projects.size)
+    }
+
+    @Test
+    fun anotherUser_onlyDeletesTheCopyOnThePhone() = runBlocking {
+        val doc = add("p1")
+        prefs.setDriveBackupEnabled("bob", true)
+        cloud.deleteDocument("bob", doc)
+        assertFalse(exists(doc))
+        assertNull(driveDao.find("bob", "p1"))
+        assertEquals(BackupState.PENDING, row("p1")!!.state)
+        prefs.clearDriveBackup("bob")
+    }
+
+    @Test
+    fun linkingTwiceAtOnce_makesOneProject() = runBlocking {
+        val doc = add(null)
+        val both = List(2) { launch { cloud.sync("alice", doc) } }
+        both.forEach { it.join() }
+        assertEquals(1, store.projects.size)
+        assertEquals(store.projects.keys.single().second, dao.getDocumentById(doc.id)!!.cloudProjectId)
+    }
+
+    @Test
+    fun linkingThatFails_isTriedWithTheSameProject() = runBlocking {
+        val doc = add(null)
+        store.down = IOException("offline")
+        assertTrue(runCatching { cloud.sync("alice", doc) }.isFailure)
+        assertNull(dao.getDocumentById(doc.id)!!.cloudProjectId)
+        store.down = null
+        cloud.sync("alice", doc)
+        assertEquals(1, store.projects.size)
+        assertEquals(BackupState.PENDING, row(store.projects.keys.single().second)!!.state)
+    }
+
+    @Test
+    fun aProjectOfItsOwn_takesTheAnnotationsAlong_andLeavesTheOldBackup() = runBlocking {
+        val doc = add("p1")
+        driveDao.confirm("alice", "p1", "f", "drive", "md5", null)
+        repository.savePageStrokes(doc.id, 0, listOf(InkStroke(listOf(NormalizedPoint(0f, 0f)), 0, 0.01f, isHighlighter = false)))
+        val own = cloud.giveOwnProject("alice", doc)
+        assertNotEquals("p1", own)
+        assertEquals(own, dao.getDocumentById(doc.id)!!.cloudProjectId)
+        assertEquals(setOf(0), store.annotations[own]?.keys)
+        assertNull(row("p1"))
+        assertNull(row(own)!!.confirmedMd5)
+        assertTrue("alice" to "p1" in store.projects)
+    }
+}

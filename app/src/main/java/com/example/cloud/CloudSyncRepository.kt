@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import java.io.IOException
 import java.util.UUID
 
 class CloudSyncRepository(
@@ -305,16 +304,10 @@ class CloudSyncRepository(
         }
     }
 
-    /** Whether the user has this project. Throws an IOException if that cannot be told right now. */
-    suspend fun hasProject(userId: String, projectId: String): Boolean = try {
+    /** What the project was made as. Null if the user has no such project. */
+    suspend fun sourceTypeOf(userId: String, projectId: String): String? =
         db.collection("users").document(requireMatchingUid(userId)).collection("projects").document(projectId)
-            .get().await().exists()
-    } catch (e: FirebaseFirestoreException) {
-        // The message could name the user.
-        throw IOException("Firestore: ${e.code}")
-    } catch (e: IllegalStateException) {
-        throw IOException("No longer signed in")
-    }
+            .get().await().takeIf { it.exists() }?.let { it.getString("sourceType") ?: PdfSourceType.CREATED.name }
 
     suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
         val path = "users/$userId/projects/$projectId"

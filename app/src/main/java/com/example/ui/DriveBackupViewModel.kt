@@ -176,7 +176,6 @@ class DriveBackupViewModel internal constructor(
     fun enable() = work.run(DriveActivity.ENABLING) {
         if (authorize() == Access.DECLINED) return@run work.show(DriveMessage.DECLINED)
         switchOn()
-        engine.claimDocuments(account)
     }
 
     fun backUpNow() {
