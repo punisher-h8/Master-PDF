@@ -24,5 +24,19 @@ class AppStringsCropTest {
         assertEquals("Apply", EnglishStrings.scanCropApply())
         assertEquals("اسحب الزوايا الأربع إلى حواف الورقة", ArabicStrings.scanCropHint())
         assertEquals("Drag the four corners to the edges of the page", EnglishStrings.scanCropHint())
+        assertEquals("تعذّر فتح هذه الصورة", ArabicStrings.scanCropUnreadable())
+        assertEquals("This image could not be opened", EnglishStrings.scanCropUnreadable())
+    }
+
+    @Test
+    fun `every corner has its own spoken name in both languages`() {
+        assertEquals("الزاوية العلوية اليسرى", ArabicStrings.scanCropTopLeft())
+        assertEquals("الزاوية العلوية اليمنى", ArabicStrings.scanCropTopRight())
+        assertEquals("الزاوية السفلية اليمنى", ArabicStrings.scanCropBottomRight())
+        assertEquals("الزاوية السفلية اليسرى", ArabicStrings.scanCropBottomLeft())
+        assertEquals("Top left corner", EnglishStrings.scanCropTopLeft())
+        assertEquals("Top right corner", EnglishStrings.scanCropTopRight())
+        assertEquals("Bottom right corner", EnglishStrings.scanCropBottomRight())
+        assertEquals("Bottom left corner", EnglishStrings.scanCropBottomLeft())
     }
 }

@@ -618,6 +618,31 @@ sealed interface AppStrings {
         EnglishStrings -> "Apply"
     }
 
+    fun scanCropTopLeft(): String = when (this) {
+        ArabicStrings -> "الزاوية العلوية اليسرى"
+        EnglishStrings -> "Top left corner"
+    }
+
+    fun scanCropTopRight(): String = when (this) {
+        ArabicStrings -> "الزاوية العلوية اليمنى"
+        EnglishStrings -> "Top right corner"
+    }
+
+    fun scanCropBottomRight(): String = when (this) {
+        ArabicStrings -> "الزاوية السفلية اليمنى"
+        EnglishStrings -> "Bottom right corner"
+    }
+
+    fun scanCropBottomLeft(): String = when (this) {
+        ArabicStrings -> "الزاوية السفلية اليسرى"
+        EnglishStrings -> "Bottom left corner"
+    }
+
+    fun scanCropUnreadable(): String = when (this) {
+        ArabicStrings -> "تعذّر فتح هذه الصورة"
+        EnglishStrings -> "This image could not be opened"
+    }
+
     fun scanFinishTitle(): String = when (this) {
         ArabicStrings -> "إنهاء المسح"
         EnglishStrings -> "Finish scan"

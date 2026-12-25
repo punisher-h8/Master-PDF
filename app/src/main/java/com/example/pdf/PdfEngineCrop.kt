@@ -7,15 +7,16 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import com.example.data.CropPoint
 import com.example.data.CropQuad
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-/** Margin of the suggestion when no page was found: the whole image, slightly inset. */
-private const val FALLBACK_INSET = 0.03f
 private const val SUGGEST_MAX_SIDE = 320
 private const val SUGGEST_BLUR_RADIUS = 2
 /** Bright and dark must differ by at least this much (0..255), else it is only noise. */
@@ -26,8 +27,8 @@ private const val SUGGEST_MIN_BOX_COVERAGE = 0.60f
 
 /**
  * Cuts [quad] (normalised to [source]) out of [source] and straightens it into a rectangle.
- * Width and height are the longer of the opposite edges, the longest side never exceeds the
- * source's. Always a new bitmap; [source] is only read. An unusable quad gives a plain copy.
+ * Width and height are the longer of the opposite edges, scaled down together so that neither
+ * the longest side nor the pixel count exceeds the source's. Always a new bitmap; [source] is only read. An unusable quad gives a plain copy.
  */
 internal fun PdfEngine.warpToQuad(source: Bitmap, quad: CropQuad): Bitmap {
     fun copy() = source.copy(Bitmap.Config.ARGB_8888, true)
@@ -38,9 +39,11 @@ internal fun PdfEngine.warpToQuad(source: Bitmap, quad: CropQuad): Bitmap {
     fun length(a: CropPoint, b: CropPoint) = hypot((a.x - b.x) * w, (a.y - b.y) * h)
     val rawWidth = max(length(quad.topLeft, quad.topRight), length(quad.bottomLeft, quad.bottomRight))
     val rawHeight = max(length(quad.topLeft, quad.bottomLeft), length(quad.topRight, quad.bottomRight))
-    val scale = min(1f, max(w, h) / max(rawWidth, rawHeight))
-    val outWidth = (rawWidth * scale).roundToInt().coerceAtLeast(1)
-    val outHeight = (rawHeight * scale).roundToInt().coerceAtLeast(1)
+    val scale = minOf(1f, max(w, h) / max(rawWidth, rawHeight), sqrt(w * h / (rawWidth * rawHeight)))
+    // Rounded down when a cap applies, so that rounding cannot go over it.
+    fun scaled(side: Float) = (if (scale < 1f) (side * scale).toInt() else side.roundToInt()).coerceAtLeast(1)
+    val outWidth = scaled(rawWidth)
+    val outHeight = scaled(rawHeight)
 
     val from = floatArrayOf(
         quad.topLeft.x * w, quad.topLeft.y * h, quad.topRight.x * w, quad.topRight.y * h,
@@ -52,7 +55,7 @@ internal fun PdfEngine.warpToQuad(source: Bitmap, quad: CropQuad): Bitmap {
     val matrix = Matrix()
     if (!matrix.setPolyToPoly(from, 0, to, 0, 4)) return copy()
 
-    val out = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+    val out = createBitmap(outWidth, outHeight)
     // A clamped shader instead of drawBitmap: no half-transparent rim where the quad touches
     // the edge of the source.
     val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
@@ -63,7 +66,7 @@ internal fun PdfEngine.warpToQuad(source: Bitmap, quad: CropQuad): Bitmap {
 
 /**
  * Best-effort corners of a bright page on a darker background, for a first suggestion the user
- * can correct. Never throws; the slightly inset full image when unsure. [source] is only read.
+ * can correct. Never throws; the full image when unsure, so applying it trims nothing. [source] is only read.
  */
 fun PdfEngine.suggestQuad(source: Bitmap): CropQuad {
     val found = try {
@@ -73,14 +76,14 @@ fun PdfEngine.suggestQuad(source: Bitmap): CropQuad {
     } catch (_: OutOfMemoryError) {
         null
     }
-    return found ?: CropQuad.full().inset(FALLBACK_INSET)
+    return found ?: CropQuad.full()
 }
 
 private fun findBrightPage(source: Bitmap): CropQuad? {
     val scale = min(1f, SUGGEST_MAX_SIDE.toFloat() / max(source.width, source.height))
     val w = (source.width * scale).roundToInt().coerceAtLeast(1)
     val h = (source.height * scale).roundToInt().coerceAtLeast(1)
-    val small = Bitmap.createScaledBitmap(source, w, h, true)
+    val small = source.scale(w, h)
     val pixels = IntArray(w * h)
     small.getPixels(pixels, 0, w, 0, 0, w, h)
     if (small !== source) small.recycle()
@@ -138,12 +141,17 @@ private fun otsuThreshold(values: IntArray): Int? {
     return threshold
 }
 
-/** Corners of the largest 4-connected bright area that can be a page, null if there is none. */
+/**
+ * Corners of the largest 4-connected bright area that can be a page, null if there is none. Also
+ * null when that area may only be the inside of a frame printed on a page that fills the photo:
+ * a bright area on more than two borders is larger, or runs along all four.
+ */
 private fun pageComponentQuad(bright: BooleanArray, w: Int, h: Int): CropQuad? {
     val imageArea = w * h
     val queue = IntArray(imageArea)
     var bestArea = 0
     var bestQuad: CropQuad? = null
+    var largestRejected = 0
     for (start in 0 until imageArea) {
         if (!bright[start]) continue
         var head = 0
@@ -178,7 +186,12 @@ private fun pageComponentQuad(bright: BooleanArray, w: Int, h: Int): CropQuad? {
         }
         val area = tail
         val borders = listOf(minX == 0, maxX == w - 1, minY == 0, maxY == h - 1).count { it }
-        if (area <= bestArea || borders > 2) continue
+        if (borders == 4) return null
+        if (borders > 2) {
+            largestRejected = max(largestRejected, area)
+            continue
+        }
+        if (area <= bestArea) continue
         if (area < SUGGEST_MIN_AREA * imageArea || area > SUGGEST_MAX_AREA * imageArea) continue
         bestArea = area
         // The outer corner of each extreme pixel, normalised.
@@ -187,5 +200,5 @@ private fun pageComponentQuad(bright: BooleanArray, w: Int, h: Int): CropQuad? {
         val boxArea = (maxX - minX + 1).toFloat() / w * (maxY - minY + 1) / h
         bestQuad = quad.takeIf { it.isUsable() && it.area() >= SUGGEST_MIN_BOX_COVERAGE * boxArea }
     }
-    return bestQuad
+    return bestQuad.takeIf { largestRejected <= bestArea }
 }

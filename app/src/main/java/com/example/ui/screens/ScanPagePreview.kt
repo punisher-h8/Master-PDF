@@ -3,12 +3,20 @@ package com.example.ui.screens
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -17,6 +25,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.CropQuad
 import com.example.data.ScanFilterMode
@@ -61,6 +70,20 @@ internal fun shouldDebouncePreview(shown: PreviewKey?, next: PreviewKey): Boolea
 internal fun canShowProcessed(shown: PreviewKey?, current: PreviewKey): Boolean =
     shown != null && shown.samePage(current)
 
+internal enum class PreviewContent { PROCESSED, PHOTO, PROGRESS, FAILED }
+
+/**
+ * What to draw: the processed bitmap when it is this page's, else a placeholder. The raw photo
+ * is a placeholder for an uncropped page only: on a cropped one it would flash the parts the
+ * user has just cut away, so that page shows progress ([failed]: its render gave nothing).
+ */
+internal fun previewContent(shown: PreviewKey?, current: PreviewKey, failed: PreviewKey?): PreviewContent = when {
+    canShowProcessed(shown, current) -> PreviewContent.PROCESSED
+    current.crop == null -> PreviewContent.PHOTO
+    failed == current -> PreviewContent.FAILED
+    else -> PreviewContent.PROGRESS
+}
+
 private fun ScannedPageItem.previewKey() = PreviewKey(
     uri.toString(), rotationDegrees, filterMode, filterIntensityPercent, sharpenPercent, crop
 )
@@ -91,7 +114,8 @@ private suspend fun renderPreview(context: Context, item: ScannedPageItem): Bitm
  * The big page preview. It shows the bitmap produced by [PdfEngine.renderScanPreview], i.e. the
  * same pipeline the saved PDF and images use. Rotation is inside it: the processed bitmap is
  * never rotated again. For a new page, or before anything has been shown, the old Coil image
- * with the colour-matrix approximation (and its own rotation) is the placeholder.
+ * with the colour-matrix approximation (and its own rotation) is the placeholder; a cropped page
+ * shows progress instead (see [previewContent]).
  *
  * Known and accepted: the pixel radii of the older filters (shadow removal, auto enhance, black
  * and white) are fixed in pixels, so on this 1400 px preview they look slightly different from
@@ -111,21 +135,35 @@ fun ScanPagePreview(
     val key = item.previewKey()
     var shown by remember { mutableStateOf<Pair<PreviewKey, ImageBitmap>?>(null) }
 
+    var failed by remember { mutableStateOf<PreviewKey?>(null) }
+
     LaunchedEffect(key) {
         if (shouldDebouncePreview(shown?.first, key)) delay(PREVIEW_DEBOUNCE_MS)
-        val bitmap = renderPreview(context, item) ?: return@LaunchedEffect
-        shown = key to bitmap.asImageBitmap()
+        val bitmap = renderPreview(context, item)
+        failed = if (bitmap == null) key else null
+        if (bitmap != null) shown = key to bitmap.asImageBitmap()
     }
 
     val current = shown
-    val usable = current != null && canShowProcessed(current.first, key)
-    if (usable) {
+    val content = previewContent(current?.first, key, failed)
+    if (current != null && content == PreviewContent.PROCESSED) {
         Image(
             bitmap = current.second,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = modifier
         )
+    } else if (content == PreviewContent.PROGRESS) {
+        Box(modifier, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    } else if (content == PreviewContent.FAILED) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Default.BrokenImage,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(48.dp)
+            )
+        }
     } else {
         val matrix = remember(item.filterMode, item.filterIntensityPercent) {
             ColorMatrix(

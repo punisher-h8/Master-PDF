@@ -59,6 +59,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -70,6 +72,7 @@ import com.example.data.CropQuad
 import com.example.data.ScannedPageItem
 import com.example.pdf.PdfEngine
 import com.example.pdf.suggestQuad
+import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LocalAppStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,19 +87,20 @@ private class CropImage(val bitmap: ImageBitmap, val suggestion: CropQuad)
 
 private enum class CropCorner(
     val tag: String,
+    val label: (AppStrings) -> String,
     val of: (CropQuad) -> CropPoint,
     val move: (CropQuad, CropPoint) -> CropQuad
 ) {
-    TOP_LEFT("crop_handle_tl", { it.topLeft }, { q, p -> q.copy(topLeft = p) }),
-    TOP_RIGHT("crop_handle_tr", { it.topRight }, { q, p -> q.copy(topRight = p) }),
-    BOTTOM_RIGHT("crop_handle_br", { it.bottomRight }, { q, p -> q.copy(bottomRight = p) }),
-    BOTTOM_LEFT("crop_handle_bl", { it.bottomLeft }, { q, p -> q.copy(bottomLeft = p) })
+    TOP_LEFT("crop_handle_tl", { it.scanCropTopLeft() }, { it.topLeft }, { q, p -> q.copy(topLeft = p) }),
+    TOP_RIGHT("crop_handle_tr", { it.scanCropTopRight() }, { it.topRight }, { q, p -> q.copy(topRight = p) }),
+    BOTTOM_RIGHT("crop_handle_br", { it.scanCropBottomRight() }, { it.bottomRight }, { q, p -> q.copy(bottomRight = p) }),
+    BOTTOM_LEFT("crop_handle_bl", { it.scanCropBottomLeft() }, { it.bottomLeft }, { q, p -> q.copy(bottomLeft = p) })
 }
 
 /**
  * Full-screen crop of one page: the upright image (without the page's rotation) and four corners
  * to drag. Opens with the page's crop, or with [suggestQuad] when it has none. [onApply] gets
- * null for "no crop"; [onDismiss] (cancel or back) leaves the page as it was.
+ * null for the whole image, i.e. "no crop"; [onDismiss] (cancel or back) leaves the page as it was.
  */
 @Composable
 fun CropPageDialog(
@@ -156,12 +160,24 @@ fun CropPageDialog(
                             quad = quad ?: CropQuad.full(),
                             onQuadChange = { quad = it }
                         )
-                        unreadable -> Icon(
-                            imageVector = Icons.Default.BrokenImage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(48.dp)
-                        )
+                        unreadable -> Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BrokenImage,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Text(
+                                text = strings.scanCropUnreadable(),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         else -> CircularProgressIndicator()
                     }
                 }
@@ -184,7 +200,8 @@ fun CropPageDialog(
                     ) { Text(strings.cancel) }
                     Button(
                         enabled = image != null && quad?.isUsable() != false,
-                        onClick = { onApply(quad) },
+                        // The whole image is the same as no crop.
+                        onClick = { onApply(quad.takeIf { it != CropQuad.full() }) },
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("crop_apply")
                     ) { Text(strings.scanCropApply()) }
                 }
@@ -273,6 +290,7 @@ private fun CropHandle(
     color: Color,
     onQuadChange: (CropQuad) -> Unit
 ) {
+    val label = corner.label(LocalAppStrings.current)
     val currentQuad by rememberUpdatedState(quad)
     val currentOnChange by rememberUpdatedState(onQuadChange)
     Box(
@@ -289,6 +307,7 @@ private fun CropHandle(
             .size(HANDLE_TOUCH_SIZE)
             .systemGestureExclusion()
             .testTag(corner.tag)
+            .semantics { contentDescription = label }
             .pointerInput(corner, imageSize) {
                 awaitEachGesture {
                     val down = awaitFirstDown()

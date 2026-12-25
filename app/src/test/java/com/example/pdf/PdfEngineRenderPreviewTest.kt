@@ -7,6 +7,9 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
+import com.example.ui.screens.PreviewContent
+import com.example.ui.screens.PreviewKey
+import com.example.ui.screens.previewContent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -190,5 +193,19 @@ class PdfEngineRenderPreviewTest {
         assertTrue(com.example.ui.screens.canShowProcessed(shown, key(intensity = 10)))
         assertTrue(!com.example.ui.screens.canShowProcessed(shown, key(uri = "b")))
         assertTrue(!com.example.ui.screens.canShowProcessed(shown, key(crop = com.example.data.CropQuad.full())))
+    }
+
+    @Test
+    fun `a cropped page never falls back to the uncropped photo`() {
+        val cropped = key(crop = com.example.data.CropQuad.full())
+        fun content(shown: PreviewKey?, current: PreviewKey, failed: PreviewKey? = null) =
+            previewContent(shown, current, failed)
+        // Right after Apply, the processed bitmap on hand is still the uncropped one.
+        assertEquals(PreviewContent.PROGRESS, content(key(), cropped))
+        assertEquals(PreviewContent.PROGRESS, content(null, cropped))
+        assertEquals(PreviewContent.FAILED, content(null, cropped, failed = cropped))
+        assertEquals(PreviewContent.PROCESSED, content(cropped, cropped.copy(intensityPercent = 10)))
+        assertEquals(PreviewContent.PHOTO, content(null, key()))
+        assertEquals(PreviewContent.PHOTO, content(null, key(), failed = key()))
     }
 }

@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.net.Uri
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -67,17 +69,23 @@ class CropPageDialogTest {
         return bmp
     }
 
-    private fun show(crop: CropQuad?) {
+    private fun show(crop: CropQuad?, photo: Bitmap = photo()) {
         val file = File(context.cacheDir, "crop_dialog.png")
-        FileOutputStream(file).use { photo().compress(Bitmap.CompressFormat.PNG, 100, it) }
+        FileOutputStream(file).use { photo.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        open(file, crop)
+        waitForTag("crop_handle_tl")
+    }
+
+    private fun waitForTag(tag: String) = compose.waitUntil(10_000) {
+        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun open(file: File, crop: CropQuad?) {
         val item = ScannedPageItem("p", Uri.fromFile(file), crop = crop)
         compose.setContent {
             MasterPdfTheme(settings = AppearanceSettings(language = AppLanguage.AR)) {
                 CropPageDialog(item, onApply = { applied += it }, onDismiss = { dismissed++ })
             }
-        }
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithTag("crop_handle_tl").fetchSemanticsNodes().isNotEmpty()
         }
     }
 
@@ -133,7 +141,7 @@ class CropPageDialogTest {
     fun withoutACrop_itOpensWithTheSuggestion() {
         show(null)
         val suggestion = PdfEngine.suggestQuad(photo())
-        assertTrue(suggestion != CropQuad.full().inset(0.03f))
+        assertTrue(suggestion != CropQuad.full())
         assertEquals(suggestion, apply())
     }
 
@@ -178,6 +186,38 @@ class CropPageDialogTest {
         assertEquals(null, apply())
         compose.onNodeWithTag("crop_auto").performClick()
         assertEquals(PdfEngine.suggestQuad(photo()), apply())
+    }
+
+    @Test
+    fun anUnsureSuggestion_isTheWholePage_withReachableHandles_andAppliesNoCrop() {
+        show(null, Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GRAY) })
+        for (tag in listOf("crop_handle_tl", "crop_handle_tr", "crop_handle_br", "crop_handle_bl")) {
+            val node = compose.onNodeWithTag(tag).fetchSemanticsNode()
+            // boundsInRoot is what is left after clipping.
+            assertEquals("$tag is not cut off", node.size.width.toFloat(), node.boundsInRoot.width, 0.5f)
+            assertEquals("$tag is not cut off", node.size.height.toFloat(), node.boundsInRoot.height, 0.5f)
+        }
+        assertEquals(null, apply())
+    }
+
+    @Test
+    fun handles_haveSpokenNames() {
+        show(square)
+        for ((tag, name) in listOf(
+            "crop_handle_tl" to ArabicStrings.scanCropTopLeft(), "crop_handle_tr" to ArabicStrings.scanCropTopRight(),
+            "crop_handle_br" to ArabicStrings.scanCropBottomRight(), "crop_handle_bl" to ArabicStrings.scanCropBottomLeft()
+        )) compose.onNodeWithTag(tag).assertContentDescriptionEquals(name)
+    }
+
+    @Test
+    fun anUnreadableImage_saysSo_andCanBeCancelled() {
+        open(File(context.cacheDir, "crop_missing.png"), null)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(ArabicStrings.scanCropUnreadable()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("crop_apply").assertIsNotEnabled()
+        compose.onNodeWithTag("crop_cancel").performClick()
+        assertEquals(1, dismissed)
     }
 
     @Test

@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -26,18 +30,28 @@ import com.example.data.AppearanceSettings
 import com.example.ui.screens.DocumentScannerScreen
 import com.example.ui.screens.QuickCameraScreen
 import com.example.ui.theme.MasterPdfTheme
+import com.google.android.gms.common.Feature
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanner
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import java.io.File
 import java.io.FileOutputStream
 
-/** One photo from the gallery opens the crop dialog at once; several do not. */
+/** One photo from the gallery opens the crop dialog at once; several, or smart-scanner pages, do not. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w360dp-h740dp")
+@Config(sdk = [36], qualifiers = "w360dp-h740dp", shadows = [ShadowDocumentScanning::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CropAfterImportTest {
 
@@ -60,6 +74,11 @@ class CropAfterImportTest {
                 override fun <I, O> onLaunch(
                     requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?
                 ) {
+                    if (contract is ActivityResultContracts.StartIntentSenderForResult) {
+                        val scan = GmsDocumentScanningResult.zza(uris, uris.map { "" }, null, uris.size)
+                        val data = Intent().putExtra("extra_scanning_result", scan)
+                        dispatchResult(requestCode, Activity.RESULT_OK, data)
+                    }
                     if (contract is ActivityResultContracts.PickMultipleVisualMedia) dispatchResult(requestCode, uris)
                 }
             }
@@ -89,11 +108,11 @@ class CropAfterImportTest {
         compose.waitUntil(5_000) { dialogs() == 0 }
     }
 
-    private fun checkSeveralPhotos(galleryTag: String, cropTag: String) {
-        compose.onNodeWithTag(galleryTag).performClick()
+    private fun checkNoDialog(sourceTag: String, cropTag: String) {
+        compose.onNodeWithTag(sourceTag).performClick()
         waitFor(cropTag)
         compose.waitForIdle()
-        assert(dialogs() == 0)
+        assertEquals(0, dialogs())
     }
 
     @Composable
@@ -117,7 +136,7 @@ class CropAfterImportTest {
     @Test
     fun scanner_severalPhotos() {
         show(photos(2)) { Scanner() }
-        checkSeveralPhotos("scanner_gallery_button", "scanner_crop_button")
+        checkNoDialog("scanner_gallery_button", "scanner_crop_button")
     }
 
     @Test
@@ -129,6 +148,28 @@ class CropAfterImportTest {
     @Test
     fun camera_severalPhotos() {
         show(photos(2)) { Camera() }
-        checkSeveralPhotos("camera_empty_gallery_button", "camera_crop_button")
+        checkNoDialog("camera_empty_gallery_button", "camera_crop_button")
+    }
+
+    @Test
+    fun scanner_smartScannerPage() {
+        show(photos(1)) { Scanner() }
+        checkNoDialog("scanner_camera_button", "scanner_crop_button")
+    }
+}
+
+/** Stands in for the Play Services scanner: hands out an intent, the fake registry the result. */
+@Implements(GmsDocumentScanning::class)
+class ShadowDocumentScanning {
+    companion object {
+        @JvmStatic
+        @Implementation
+        fun getClient(options: GmsDocumentScannerOptions): GmsDocumentScanner = object : GmsDocumentScanner {
+            override fun getStartScanIntent(activity: Activity): Task<IntentSender> = Tasks.forResult(
+                PendingIntent.getActivity(activity, 0, Intent("scan"), PendingIntent.FLAG_IMMUTABLE).intentSender
+            )
+
+            override fun getOptionalFeatures(): Array<Feature> = emptyArray()
+        }
     }
 }

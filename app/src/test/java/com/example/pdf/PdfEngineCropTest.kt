@@ -24,6 +24,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
+import kotlin.math.hypot
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -31,7 +32,7 @@ import kotlin.math.abs
 class PdfEngineCropTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val fallback = CropQuad.full().inset(0.03f)
+    private val fallback = CropQuad.full()
     private val rightHalf = quad(0.5f, 0f, 1f, 0f, 1f, 1f, 0.5f, 1f)
 
     private fun quad(vararg v: Float) = CropQuad(
@@ -103,7 +104,7 @@ class PdfEngineCropTest {
     @Test
     fun `usable and unusable quads`() {
         assertTrue(CropQuad.full().isUsable())
-        assertTrue(fallback.isUsable())
+        assertTrue(CropQuad.full().inset(0.03f).isUsable())
         assertTrue(quad(0.2f, 0.1f, 0.8f, 0.15f, 0.95f, 0.9f, 0.05f, 0.85f).isUsable())
         for ((name, q) in badQuads) assertFalse(name, q.isUsable())
     }
@@ -165,6 +166,17 @@ class PdfEngineCropTest {
             val out = PdfEngine.warpToQuad(pattern(400, 400), q)
             assertTrue("${out.width}x${out.height}", maxOf(out.width, out.height) <= 400)
         }
+    }
+
+    @Test
+    fun `the output never has more pixels than the source, and keeps its shape`() {
+        val src = pattern(1000, 100)
+        val diamond = quad(0.5f, 0f, 1f, 0.6f, 0.5f, 1f, 0f, 0.4f)
+        val out = PdfEngine.warpToQuad(src, diamond)
+        assertTrue("${out.width}x${out.height}", out.width * out.height <= 1000 * 100)
+        assertTrue("not needlessly small", out.width * out.height > 95_000)
+        // Edges in pixels: top (500, 60), left (500, 40).
+        assertEquals(hypot(500f, 60f) / hypot(500f, 40f), out.width.toFloat() / out.height, 0.02f)
     }
 
     @Test
@@ -277,7 +289,7 @@ class PdfEngineCropTest {
     }
 
     @Test
-    fun `unsure images give the inset full page`() {
+    fun `unsure images give the full page`() {
         for (level in listOf(0, 128, 255)) {
             val flat = Bitmap.createBitmap(120, 160, Bitmap.Config.ARGB_8888)
             flat.eraseColor(Color.rgb(level, level, level))
@@ -288,6 +300,45 @@ class PdfEngineCropTest {
         canvas.drawColor(Color.rgb(60, 60, 60))
         canvas.drawRect(0f, 0f, 300f, 250f, Paint().apply { color = Color.rgb(230, 230, 230) })
         assertEquals(fallback, PdfEngine.suggestQuad(threeBorders))
+    }
+
+    /** A page that fills the photo, with a printed frame [margin] px from its edges. */
+    private fun framedPage(margin: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(235, 235, 235))
+        val frame = Paint().apply {
+            color = Color.rgb(30, 30, 30)
+            style = Paint.Style.STROKE
+            strokeWidth = 12f
+        }
+        canvas.drawRect(margin, margin, 300f - margin, 400f - margin, frame)
+        return bmp
+    }
+
+    @Test
+    fun `the inside of a printed frame is not taken for the page`() {
+        // Wide margin: the rejected outside is the larger area. Thin margin: it is the smaller.
+        for (margin in listOf(70f, 20f)) {
+            assertEquals("margin $margin", fallback, PdfEngine.suggestQuad(framedPage(margin)))
+        }
+    }
+
+    @Test
+    fun `a larger bright area on three borders gives the full page`() {
+        val photo = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(photo)
+        canvas.drawColor(Color.rgb(60, 60, 60))
+        val bright = Paint().apply { color = Color.rgb(230, 230, 230) }
+        canvas.drawRect(0f, 0f, 300f, 220f, bright)
+        canvas.drawRect(40f, 250f, 260f, 385f, bright)
+        assertEquals(fallback, PdfEngine.suggestQuad(photo))
+    }
+
+    @Test
+    fun `the crop survives a rotation and a filter change`() {
+        val item = ScannedPageItem("p", Uri.EMPTY, crop = rightHalf)
+        assertEquals(rightHalf, item.copy(rotationDegrees = 90).copy(filterMode = ScanFilterMode.GRAYSCALE).crop)
     }
 
     @Test
