@@ -12,13 +12,13 @@ import kotlin.math.roundToInt
 // paper becomes white everywhere (no shadows, no tint) and the ink stays dark, then stretch the
 // levels, optionally keep the colour of stamps, and sharpen lightly. Everything is local, and
 // no full-size memory beyond the destination bitmap is used: the paper estimate lives on a
-// 1/8-scale grid, the pass works on one row and the sharpening on a few rows at a time.
+// 80-cell grid (on the long side), the pass works on one row and the sharpening on a few rows at a time.
 
 private const val CLEAN_BLACK_POINT = 0.34f
 private const val CLEAN_WHITE_POINT = 0.92f
 private const val CLEAN_GAMMA = 1.12f
 private const val CLEAN_COLOR_BOOST = 1.3f
-private const val CLEAN_BACKGROUND_DIVISOR = 8
+private const val CLEAN_GRID_LONG_SIDE = 80
 private const val CLEAN_MAX_FILTER_RADIUS = 5
 private const val CLEAN_BLUR_RADIUS = 5f
 private const val CLEAN_UNSHARP_RADIUS = 1.2f
@@ -218,14 +218,19 @@ private fun cleanLevel(v: Float, range: Float, lut: FloatArray): Float {
 private class CleanGrid(val width: Int, val height: Int, val channels: Array<FloatArray>)
 
 /**
- * Paper-light estimate on a 1/8-scale grid: block-average shrink, per-channel grey closing's
+ * Paper-light estimate on an 80-cells-on-the-long-side grid: block-average shrink, per-channel grey closing's
  * dilation (max filter, radius 5), then a Gaussian blur of radius 5.
  */
 private fun cleanPaperGrid(source: Bitmap): CleanGrid {
     val w = source.width
     val h = source.height
-    val gw = max(w / CLEAN_BACKGROUND_DIVISOR, 1)
-    val gh = max(h / CLEAN_BACKGROUND_DIVISOR, 1)
+    // The grid is a fixed number of cells on the page's long side (80), so the closing window
+    // covers the same part of the page in the 1400 px preview and in the 3600 px export. (A
+    // fixed pixel divisor made the window 19 mm in the preview but 7 mm in the export.) For the
+    // 460x644 sample this is exactly the old 1/8 scale. Cost stays O(pixels): one pass.
+    val cell = max(max(w, h).toFloat() / CLEAN_GRID_LONG_SIDE, 1f)
+    val gw = max((w / cell).roundToInt(), 1)
+    val gh = max((h / cell).roundToInt(), 1)
     val sums = Array(3) { FloatArray(gw * gh) }
     val counts = IntArray(gw * gh)
     val row = IntArray(w)

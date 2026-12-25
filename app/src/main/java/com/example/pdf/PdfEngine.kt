@@ -940,8 +940,12 @@ object PdfEngine {
     /**
      * The one page pipeline of the export and the preview: [crop] first, then the rotation, then
      * the filter. A null or unusable [crop] keeps the whole image. The caller owns [source];
-     * [recycleSourceAfterCrop] lets this function free it as soon as a cropped copy replaces it,
-     * so that a cropped page never needs one more full-size bitmap than an uncropped one.
+     * [recycleSourceWhenReplaced] lets this function free it as soon as a derived bitmap (the
+     * cropped or the rotated copy) replaces it, and also when the filter result replaces an
+     * unrotated page; the caller must then never use [source] again. This keeps the live
+     * full-size bitmaps of a page at two or fewer in the Clean paths and in the older filters'
+     * intensity-100 paths (the older filters' own internals, e.g. shadow removal's result
+     * bitmap, still add one transient).
      */
     internal fun processScannedBitmap(
         source: Bitmap,
@@ -950,10 +954,10 @@ object PdfEngine {
         filterIntensityPercent: Int,
         sharpenPercent: Int,
         crop: CropQuad? = null,
-        recycleSourceAfterCrop: Boolean = false
+        recycleSourceWhenReplaced: Boolean = false
     ): Bitmap {
         val cropped = if (crop != null && crop.isUsable()) warpToQuad(source, crop) else source
-        if (cropped !== source && recycleSourceAfterCrop) source.recycle()
+        if (cropped !== source && recycleSourceWhenReplaced) source.recycle()
         val rotated = if (rotationDegrees % 360 != 0) {
             val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
             Bitmap.createBitmap(cropped, 0, 0, cropped.width, cropped.height, matrix, true)
@@ -961,7 +965,7 @@ object PdfEngine {
             cropped
         }
         // The warped copy is ours; without a rotation it lives on as `rotated` (freed below).
-        if (cropped !== source && cropped !== rotated) cropped.recycle()
+        if (cropped !== rotated && (cropped !== source || recycleSourceWhenReplaced)) cropped.recycle()
         val isClean = filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY
         // The clean filters need no drawn copy: they read `rotated` and write one result (see
         // processCleanStage for the bitmap count) and apply the intensity blend themselves.
@@ -988,6 +992,12 @@ object PdfEngine {
             }
         }
         if (!isClean) canvas.drawBitmap(rotated, 0f, 0f, paint)
+        // At 100 % the blend never reads the original, so the rotated copy (or the unrotated
+        // source, when the caller allows it) is freed now: one full-size bitmap less during
+        // the filter. Below 100 % it must stay for blendTowardOriginal.
+        if (!isClean && filterIntensityPercent >= 100 && (rotated !== source || recycleSourceWhenReplaced)) {
+            rotated.recycle()
+        }
         if (isClean) {
             // Already done above (filter + intensity blend in place).
         } else if (filterMode == ScanFilterMode.BLACK_WHITE) {
@@ -1038,7 +1048,7 @@ object PdfEngine {
         // copy, precisely so this function's return value is never aliased with a bitmap the
         // caller owns and recycles elsewhere), but this guard keeps that true even if
         // blendTowardOriginal's implementation changes later.
-        if (rotated !== source && rotated !== output) rotated.recycle()
+        if ((rotated !== source || recycleSourceWhenReplaced) && rotated !== output) rotated.recycle()
         // Sharpening is the final export step, applied on top of whichever filter/intensity
         // result the pipeline produced above -- including ScanFilterMode.ORIGINAL, which skips
         // the color-filter step entirely but must still be sharpenable. applySharpen returns the
@@ -1132,8 +1142,18 @@ object PdfEngine {
     ): Int {
         var count = 0
         for (item in pages) {
-            val processed = renderScanPage(item) {
-                decodeSampledBitmap(context, item.uri, 1650, 2250)
+            // Out of memory on a huge page: retry once at half the decode size (crop and the
+            // filters work in fractions, so the page looks the same, only coarser); if that
+            // fails too, throw a plain exception so the callers' existing error path reports
+            // a failed save instead of the app dying (and no page is silently dropped).
+            val processed = try {
+                renderScanPage(item) { decodeSampledBitmap(context, item.uri, 1650, 2250) }
+            } catch (_: OutOfMemoryError) {
+                try {
+                    renderScanPage(item) { decodeSampledBitmap(context, item.uri, 825, 1125) }
+                } catch (_: OutOfMemoryError) {
+                    throw IllegalStateException("Out of memory while processing a page")
+                }
             } ?: continue
             try {
                 action(count + 1, processed)
@@ -1746,7 +1766,7 @@ object PdfEngine {
         }
         val processed = processScannedBitmap(
             raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent,
-            item.crop, recycleSourceAfterCrop = true
+            item.crop, recycleSourceWhenReplaced = true
         )
         if (processed !== raw) raw.recycle()
         return processed

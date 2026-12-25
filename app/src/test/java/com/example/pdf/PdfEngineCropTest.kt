@@ -225,7 +225,7 @@ class PdfEngineCropTest {
     fun `the source is released right after the warp when the caller asks for it`() {
         val src = pattern(80, 60)
         val out = PdfEngine.processScannedBitmap(
-            src, 0, ScanFilterMode.ORIGINAL, 100, 0, rightHalf, recycleSourceAfterCrop = true
+            src, 0, ScanFilterMode.ORIGINAL, 100, 0, rightHalf, recycleSourceWhenReplaced = true
         )
         assertTrue(src.isRecycled)
         assertFalse(out.isRecycled)
