@@ -646,7 +646,7 @@ fun QuickCameraScreen(
             // Done CTA
             item {
                 Button(
-                    enabled = !isBusy && capturedPages.isNotEmpty(),
+                    enabled = !isBusy && importingCount == 0 && capturedPages.isNotEmpty(),
                     onClick = {
                         playNav()
                         showFinishSheet = true
@@ -682,7 +682,7 @@ fun QuickCameraScreen(
             pageCount = capturedPages.size,
             initialTitle = docTitle,
             initialPageSize = PageSizePreset.A4,
-            isBusy = isBusy,
+            isBusy = isBusy || importingCount > 0,
             onSaveToLibrary = { t, s ->
                 showFinishSheet = false
                 sheetMessage = null

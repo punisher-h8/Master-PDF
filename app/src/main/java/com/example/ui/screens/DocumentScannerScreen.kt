@@ -659,7 +659,7 @@ fun DocumentScannerScreen(
                 // Compile CTA
                 item {
                     Button(
-                        enabled = !isBusy && scannedPages.isNotEmpty(),
+                        enabled = !isBusy && importingCount == 0 && scannedPages.isNotEmpty(),
                         onClick = { showFinishSheet = true },
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
@@ -693,7 +693,7 @@ fun DocumentScannerScreen(
             pageCount = scannedPages.size,
             initialTitle = docTitle,
             initialPageSize = pageSize,
-            isBusy = isBusy,
+            isBusy = isBusy || importingCount > 0,
             onSaveToLibrary = { t, s ->
                 showFinishSheet = false
                 sheetMessage = null

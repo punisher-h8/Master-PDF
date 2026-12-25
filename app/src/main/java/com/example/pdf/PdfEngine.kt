@@ -15,7 +15,6 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -25,9 +24,12 @@ import android.provider.OpenableColumns
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
@@ -103,21 +105,65 @@ object PdfEngine {
     }
 
     private const val IMPORT_MAX_SIDE = 3600
+    private const val IMPORT_STALE_MS = 24L * 60 * 60 * 1000
+    private const val IMPORT_SWEEP_EVERY_MS = 60L * 60 * 1000
+
+    @Volatile
+    private var lastImportSweepMs = 0L
+
+    /**
+     * Deletes files older than [olderThanMs] (including stray .tmp files) directly inside [dir].
+     * Returns how many were deleted.
+     */
+    internal fun sweepStaleFiles(dir: File, olderThanMs: Long, now: Long = System.currentTimeMillis()): Int {
+        var deleted = 0
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && now - f.lastModified() > olderThanMs && f.delete()) deleted++
+        }
+        return deleted
+    }
+
+    /** Cheap, at most once an hour per process: clears old normalised imports and camera shots. */
+    private fun sweepImportCaches(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastImportSweepMs < IMPORT_SWEEP_EVERY_MS) return
+        lastImportSweepMs = now
+        sweepStaleFiles(File(context.cacheDir, "scan_imports"), IMPORT_STALE_MS, now)
+        sweepStaleFiles(File(context.cacheDir, "camera_scans"), IMPORT_STALE_MS, now)
+    }
+
+    @VisibleForTesting
+    internal fun resetImportSweepForTest() {
+        lastImportSweepMs = 0L
+    }
+
+    /** Draws a bitmap with transparency onto white (JPEG has no alpha). */
+    private fun flattenOnWhite(source: Bitmap): Bitmap {
+        if (!source.hasAlpha()) return source
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(source, 0f, 0f, null)
+        source.recycle()
+        return out
+    }
 
     /**
      * Makes an image that enters the scanner upright once, so the preview (Coil honours EXIF)
      * and the export (BitmapFactory ignores it) agree. Returns [uri] itself when nothing needs
      * doing or on any failure; otherwise an EXIF-free JPEG in cacheDir/scan_imports.
+     * [uriForFile] exists so tests can avoid FileProvider.
      */
     suspend fun normalizeImportedImage(
         context: Context,
         uri: Uri,
-        uriForFile: (File) -> Uri = {
+        @VisibleForTesting uriForFile: (File) -> Uri = {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
         }
     ): Uri = withContext(Dispatchers.IO) {
-        var result = uri
+        var tmp: File? = null
         try {
+            runCatching { sweepImportCaches(context) }
             val resolver = context.contentResolver
             val orientation = resolver.openInputStream(uri)?.use {
                 ExifInterface(it).getAttributeInt(
@@ -136,37 +182,55 @@ object PdfEngine {
 
             var sample = 1
             while (longest / (sample * 2) >= IMPORT_MAX_SIDE) sample *= 2
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val decoded = resolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
-            } ?: return@withContext uri
+            val decoded = decodeWithOomRetry(context, uri, sample) ?: return@withContext uri
             val scale = min(1f, IMPORT_MAX_SIDE.toFloat() / max(decoded.width, decoded.height))
-            val upright = uprightMatrixBitmap(decoded, orientation, scale)
+            var upright = uprightMatrixBitmap(decoded, orientation, scale)
             if (upright !== decoded) decoded.recycle()
+            upright = flattenOnWhite(upright)
 
             val dir = File(context.cacheDir, "scan_imports").apply { if (!exists()) mkdirs() }
             val name = UUID.randomUUID().toString()
-            val tmp = File(dir, "$name.tmp")
+            val tmpFile = File(dir, "$name.tmp")
+            tmp = tmpFile
             val target = File(dir, "$name.jpg")
-            try {
-                FileOutputStream(tmp).use { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            val written = try {
+                FileOutputStream(tmpFile).use { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             } finally {
                 upright.recycle()
             }
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
+            if (!written || !tmpFile.renameTo(target)) {
+                tmpFile.delete()
                 return@withContext uri
             }
-            result = uriForFile(target)
+            uriForFile(target)
+        } catch (e: CancellationException) {
+            tmp?.delete()
+            throw e
         } catch (_: Exception) {
-            result = uri
+            tmp?.delete()
+            uri
         } catch (_: OutOfMemoryError) {
-            result = uri
+            tmp?.delete()
+            uri
         }
-        result
+    }
+
+    /** Decodes with [sample]; on OutOfMemoryError retries once with double the sample size. */
+    private fun decodeWithOomRetry(context: Context, uri: Uri, sample: Int): Bitmap? {
+        for (attempt in 0..1) {
+            try {
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample shl attempt
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                return context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
+            } catch (e: OutOfMemoryError) {
+                if (attempt == 1) return null
+            }
+        }
+        return null
     }
 
     /** Rotates and/or mirrors [source] so it is upright for an EXIF orientation 1..8. */

@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
@@ -161,5 +161,62 @@ class PdfEngineOrientationTest {
             val out = PdfEngine.uprightFromExif(src, o)
             assertEquals(if (o >= 5) 20 else 40, out.width)
         }
+    }
+
+    @Test
+    fun `sweepStaleFiles deletes only old files including tmp`() {
+        val dir = File(context.cacheDir, "sweep_case").apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        val old = File(dir, "old.jpg").apply { writeText("x"); setLastModified(now - 25L * 3600 * 1000) }
+        val oldTmp = File(dir, "old.tmp").apply { writeText("x"); setLastModified(now - 48L * 3600 * 1000) }
+        val fresh = File(dir, "fresh.jpg").apply { writeText("x"); setLastModified(now - 3600 * 1000) }
+        assertEquals(2, PdfEngine.sweepStaleFiles(dir, 24L * 3600 * 1000, now))
+        assertTrue(!old.exists() && !oldTmp.exists() && fresh.exists())
+    }
+
+    @Test
+    fun `normalizeImportedImage sweeps scan_imports and camera_scans`() {
+        PdfEngine.resetImportSweepForTest()
+        val aged = System.currentTimeMillis() - 30L * 3600 * 1000
+        val a = File(context.cacheDir, "scan_imports").apply { mkdirs() }.let { File(it, "a.jpg") }
+        val b = File(context.cacheDir, "camera_scans").apply { mkdirs() }.let { File(it, "b.jpg") }
+        a.writeText("x"); a.setLastModified(aged)
+        b.writeText("x"); b.setLastModified(aged)
+        val file = jpegFile("sweep_trigger.jpg", quadrants(), 1)
+        runBlocking { normalize(Uri.fromFile(file)) }
+        assertTrue(!a.exists())
+        assertTrue(!b.exists())
+    }
+
+    @Test
+    fun `transparent sources are flattened onto white`() {
+        val bmp = Bitmap.createBitmap(4000, 100, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.TRANSPARENT)
+        val file = File(context.cacheDir, "transparent.png")
+        FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val out = decode(runBlocking { normalize(Uri.fromFile(file)) })
+        near(Color.WHITE, out.getPixel(out.width / 2, out.height / 2), "centre")
+    }
+
+    @Test
+    fun `no tmp file is left behind`() {
+        val file = jpegFile("clean_tmp.jpg", quadrants(), 6)
+        runBlocking { normalize(Uri.fromFile(file)) }
+        val dir = File(context.cacheDir, "scan_imports")
+        assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+    }
+
+    @Test
+    fun `file_paths xml has a cache-path covering scan_imports`() {
+        val parser = context.resources.getXml(com.example.R.xml.file_paths)
+        var found = false
+        while (parser.eventType != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "cache-path") {
+                val path = parser.getAttributeValue(null, "path").orEmpty()
+                if (path == "scan_imports/" || path == "scan_imports" || path == "." || path == "") found = true
+            }
+            parser.next()
+        }
+        assertTrue("cache-path for scan_imports/ missing in file_paths.xml", found)
     }
 }
