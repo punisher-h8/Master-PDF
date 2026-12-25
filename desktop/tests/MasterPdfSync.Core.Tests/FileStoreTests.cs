@@ -430,10 +430,9 @@ public sealed class FileStoreTests : IDisposable
         await Send("one", title: "a");
         var outside = Path.Combine(Paths.StateDir, "outside");
         Directory.Move(Paths.FilesDir, outside);
-        Assert.Empty(_store.ListPcFiles());
-        Directory.Delete(Paths.FilesDir);
-        Assert.Empty(_store.ListPcFiles());
-        Directory.Delete(Paths.FilesDir);
+        Assert.Throws<SyncFolderMissingException>(() => _store.ListPcFiles());
+        Assert.Throws<SyncFolderMissingException>(() => NewStore().ListPcFiles());
+        Assert.False(Directory.Exists(Paths.FilesDir)); // No empty replacement.
         Directory.Move(outside, Paths.FilesDir);
 
         Assert.Empty(_store.ListPcFiles());

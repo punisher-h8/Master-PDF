@@ -199,6 +199,10 @@ public partial class SyncServer
         {
             result = Results.StatusCode(e.StatusCode);
         }
+        catch (SyncFolderMissingException)
+        {
+            result = Results.StatusCode(StatusCodes.Status503ServiceUnavailable); // The phone tries again later.
+        }
         await result.ExecuteAsync(context).ConfigureAwait(false);
     };
 

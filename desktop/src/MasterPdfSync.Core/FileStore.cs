@@ -29,6 +29,7 @@ public partial class FileStore
         _paths = paths;
         _registry = registry;
         _isPaired = isPaired;
+        _offered = _registry.All().Where(e => e.Origin == PcOrigin).Select(Offer).ToHashSet();
         DeleteLeftovers(_paths.FilesDir);
         DeleteLeftovers(_paths.ImagesDir);
     }
@@ -42,9 +43,10 @@ public partial class FileStore
         if (contentLength > MaxBytes) return ReceiveResult.TooLarge;
 
         // Staged beside the target, so the final move is a rename even when Documents is on another drive.
+        RequireFolder();
         var folder = kind == ItemKind.Pdf ? _paths.FilesDir : _paths.ImagesDir;
-        Directory.CreateDirectory(folder);
-        var temp = Path.Combine(folder, $".{Guid.NewGuid():N}{StagingExtension}");
+        if (kind == ItemKind.Image) Directory.CreateDirectory(folder);
+        var temp = StagingPath(folder);
         try
         {
             var sha = await CopyAndHashAsync(body, temp, ct);
@@ -63,44 +65,6 @@ public partial class FileStore
         }
     }
 
-    public IReadOnlyList<RegistryEntry> ListPcFiles()
-    {
-        lock (_gate)
-        {
-            Directory.CreateDirectory(_paths.FilesDir);
-            FollowPhoneFiles();
-            // Entries whose file is gone are dropped, whoever they came from.
-            var kept = _registry.All().Where(e => File.Exists(FullPath(e.RelativePath))).ToList();
-            var listed = new List<RegistryEntry>();
-            foreach (var file in new DirectoryInfo(_paths.FilesDir).EnumerateFiles("*.pdf"))
-            {
-                var index = kept.FindIndex(e => e.RelativePath.Equals(file.Name, StringComparison.OrdinalIgnoreCase));
-                var entry = index < 0 ? null : kept[index];
-                if (entry is not null && entry.Origin != PcOrigin)
-                {
-                    // One that could not be read when the lost registry was replaced.
-                    if (entry.Sha256.Length == 0) kept[index] = entry with { Sha256 = TryHash(file.FullName) ?? "" };
-                    continue;
-                }
-
-                if (entry is null || !Matches(file, entry))
-                {
-                    // A file that cannot be read yet (still being copied, say) is left for the next listing.
-                    if (TryHash(file.FullName) is not { } sha) continue;
-                    // A renamed phone file that could not be read a moment ago.
-                    if (_registry.Vanished().Any(e => e.Sha256 == sha)) continue;
-                    entry = new RegistryEntry(entry?.FileId ?? NewId(), file.Name, PcOrigin, null, sha,
-                        file.Length, file.LastWriteTimeUtc);
-                    if (index < 0) kept.Add(entry);
-                    else kept[index] = entry;
-                }
-                listed.Add(entry);
-            }
-            _registry.ReplaceAll(kept, _registry.Vanished());
-            return listed;
-        }
-    }
-
     /// <summary>Returns null if there is no PC file with that id.</summary>
     public Stream? OpenPcFile(string fileId)
     {
@@ -115,44 +79,6 @@ public partial class FileStore
         {
             return null;
         }
-    }
-
-    // Lets phone files that the user renamed or moved within the folder stay phone files, told by their content.
-    // One that is gone is remembered, as it may still come back. The caller holds the gate.
-    private void FollowPhoneFiles()
-    {
-        var entries = _registry.All().ToList();
-        var gone = entries.Where(e => e.Origin != PcOrigin && KindOf(e) == ItemKind.Pdf && e.Sha256.Length > 0
-            && !File.Exists(FullPath(e.RelativePath))).ToList();
-        var vanished = _registry.Vanished().Concat(gone.Select(e => e with { VanishedUtc = DateTime.UtcNow })).ToList();
-        if (vanished.Count == 0) return;
-
-        entries.RemoveAll(gone.Contains);
-        foreach (var file in new DirectoryInfo(_paths.FilesDir).EnumerateFiles("*.pdf"))
-        {
-            // Unregistered, or put in the place of a PC file.
-            var index = entries.FindIndex(e => IsAt(e, file.Name));
-            if (index >= 0 && (entries[index].Origin != PcOrigin || Matches(file, entries[index]))) continue;
-            if (!vanished.Exists(e => e.Size == file.Length) || TryHash(file.FullName) is not { } sha) continue;
-            var same = vanished.Where(e => e.Sha256 == sha).ToList();
-            if ((same.Find(e => IsAt(e, file.Name)) ?? same.FirstOrDefault()) is not { } back) continue;
-
-            vanished.Remove(back);
-            // Under its old name it is still the item's, unless that has another file by now. Under a new name
-            // it is nobody's, so that the item's next version is written under the item's own name.
-            var stillOwned = IsAt(back, file.Name) && !entries.Exists(e => e.Origin == back.Origin
-                && e.OwnerItemKey == back.OwnerItemKey && KindOf(e) == ItemKind.Pdf);
-            var found = back with
-            {
-                RelativePath = file.Name,
-                OwnerItemKey = stillOwned ? back.OwnerItemKey : null,
-                FormerItemKey = IsAt(back, file.Name) ? back.FormerItemKey : null,
-                VanishedUtc = null,
-            };
-            if (index < 0) entries.Add(found);
-            else entries[index] = found;
-        }
-        _registry.ReplaceAll(entries, vanished);
     }
 
     // Returns null once the body is larger than the limit.
@@ -336,14 +262,14 @@ public partial class FileStore
     }
 
     // Staging files that an earlier run did not get to remove.
-    private static void DeleteLeftovers(string directory)
+    internal static void DeleteLeftovers(string directory)
     {
         if (!Directory.Exists(directory)) return;
         foreach (var file in Directory.GetFiles(directory, "*" + StagingExtension, new EnumerationOptions { AttributesToSkip = 0 }))
             TryDelete(file);
     }
 
-    private static void TryDelete(string path)
+    internal static void TryDelete(string path)
     {
         try
         {
@@ -355,16 +281,19 @@ public partial class FileStore
         }
     }
 
+    internal static string StagingPath(string folder) =>
+        Path.Combine(folder, $".{Guid.NewGuid():N}{StagingExtension}");
+
     private string FullPath(string relativePath) => Path.Combine(_paths.FilesDir, relativePath);
 
     // PDFs sit in the files folder itself, images in its subfolder.
     private static ItemKind KindOf(RegistryEntry entry) =>
         Path.GetDirectoryName(entry.RelativePath) is "" ? ItemKind.Pdf : ItemKind.Image;
 
-    private static bool Matches(FileInfo file, RegistryEntry entry) =>
+    internal static bool Matches(FileInfo file, RegistryEntry entry) =>
         file.Length == entry.Size && file.LastWriteTimeUtc == entry.LastWriteUtc;
 
-    private static string NewId() => Guid.NewGuid().ToString("N");
+    internal static string NewId() => Guid.NewGuid().ToString("N");
 
     // Not sharing write access makes a file that is still being written fail here.
     private static string HashFile(string path)

@@ -380,6 +380,19 @@ public sealed class SyncApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FolderGone_503AndNoReplacement()
+    {
+        await SignIn();
+        await _client.SendAsync(Put());
+        Directory.Move(_temp.Paths.FilesDir, _temp.Paths.FilesDir + "-away");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await _client.GetAsync("/v1/files?origin=pc")).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await _client.SendAsync(Put(body: [1, 2]))).StatusCode);
+
+        Assert.False(Directory.Exists(_temp.Paths.FilesDir));
+    }
+
+    [Fact]
     public async Task DeletePair_RevokesToken()
     {
         await Pair("other phone");
