@@ -17,6 +17,7 @@ internal sealed class DriveWatch : NativeWindow, IDisposable
 
     private readonly Action _release;
     private readonly Action _takeBack;
+    private readonly Action _removed;
     // Should Windows never say how the removal ended.
     private readonly Timer _noAnswer = new() { Interval = 30_000 };
     private SafeFileHandle? _held; // Windows reports on the drive this is on.
@@ -24,10 +25,12 @@ internal sealed class DriveWatch : NativeWindow, IDisposable
 
     /// <param name="release">Lets go of everything in the folder before it returns.</param>
     /// <param name="takeBack">Called if the drive stays after all.</param>
-    public DriveWatch(Action release, Action takeBack)
+    /// <param name="removed">Called when the drive was removed.</param>
+    public DriveWatch(Action release, Action takeBack, Action removed)
     {
         _release = release;
         _takeBack = takeBack;
+        _removed = removed;
         _noAnswer.Tick += (_, _) => StaysAfterAll();
         CreateHandle(new CreateParams { Parent = MessageOnly });
     }
@@ -72,6 +75,7 @@ internal sealed class DriveWatch : NativeWindow, IDisposable
                     break;
                 case RemoveComplete:
                     End();
+                    _removed();
                     break;
             }
             m.Result = 1; // Agreed.
@@ -84,7 +88,11 @@ internal sealed class DriveWatch : NativeWindow, IDisposable
     {
         var folder = _folder;
         End();
-        if (folder is null || !Directory.Exists(folder)) return;
+        if (folder is null || !Directory.Exists(folder))
+        {
+            _removed();
+            return;
+        }
         _folder = folder;
         Begin(folder);
         _takeBack();

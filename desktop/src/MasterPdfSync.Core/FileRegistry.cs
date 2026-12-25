@@ -75,14 +75,27 @@ public class FileRegistry
     }
 
     /// <summary>
-    /// Adds the entries, replacing any others with the same id or the same path. They are saved together.
+    /// Adds the entries, replacing any others with the same id or the same path. They are saved together. The
+    /// content of a phone file that is replaced is remembered: the file may have been renamed a moment ago.
     /// </summary>
     public void Put(params RegistryEntry[] added)
     {
         lock (_gate)
-            Save([.. _entries.Where(e => !added.Any(a => a.FileId == e.FileId
-                || a.RelativePath.Equals(e.RelativePath, StringComparison.OrdinalIgnoreCase))), .. added], _vanished,
-                _elsewhere);
+        {
+            var replaced = _entries.Where(e => added.Any(a => a.FileId == e.FileId
+                || a.RelativePath.Equals(e.RelativePath, StringComparison.OrdinalIgnoreCase))).ToList();
+            Save([.. _entries.Except(replaced), .. added], WithLost(_vanished, replaced, added), _elsewhere);
+        }
+    }
+
+    // Only the last content for each file, or a document that is often saved would push out everything else.
+    private static List<RegistryEntry> WithLost(IReadOnlyCollection<RegistryEntry> vanished,
+        IEnumerable<RegistryEntry> replaced, IReadOnlyCollection<RegistryEntry> added)
+    {
+        var lost = replaced.Where(e => e.Origin != "pc" && e.Sha256.Length > 0 && FileStore.KindOf(e) == ItemKind.Pdf
+                && !added.Any(a => a.Origin != "pc" && a.Sha256 == e.Sha256 && a.EditedSha256 == e.EditedSha256))
+            .Select(e => e with { VanishedUtc = DateTime.UtcNow, OwnerItemKey = null }).ToList();
+        return Remembered(vanished.Where(v => !lost.Exists(l => l.FileId == v.FileId)).Concat(lost));
     }
 
     /// <summary>Replaces everything. Of the vanished ones, the oldest are forgotten.</summary>

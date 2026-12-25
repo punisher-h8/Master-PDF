@@ -14,7 +14,8 @@ public class FolderMoveException(string? fileName, Exception cause) : IOExceptio
 /// compared and the new folder was saved as the one to use. Until then any failure is undone. Nothing else may
 /// use the folder or the registry meanwhile.
 /// </summary>
-internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry registry, Action saveSetting)
+internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry registry, Action saveSetting,
+    SyncFolder? target = null)
 {
     private sealed record Copy(string RelativePath, FileInfo Source, string Staged)
     {
@@ -23,7 +24,7 @@ internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry regi
 
     private readonly List<Copy> _copies = [];
     private readonly NewFolders _folders = new();
-    private readonly SyncFolder _target = new(to);
+    private readonly SyncFolder _target = target ?? new SyncFolder(to);
 
     /// <summary>For tests: called with each copy before it is compared.</summary>
     internal Action<string>? Copied { get; set; }

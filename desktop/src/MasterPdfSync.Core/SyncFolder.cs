@@ -8,6 +8,8 @@ internal enum FolderStatus
     Missing,
     /// <summary>Something is there, but it is another drive or folder.</summary>
     Different,
+    /// <summary>The marker cannot be read yet, so it may be either.</summary>
+    NotReady,
 }
 
 /// <summary>
@@ -24,6 +26,7 @@ internal sealed class SyncFolder
 
     private readonly SyncPaths _paths;
     private readonly string _book;
+    private bool _remembered; // Whether folders.json says so too.
     private volatile Stamp? _verified; // The marker file as it was when it was right.
 
     private sealed record Stamp(long Size, DateTime Written, DateTime Made)
@@ -38,29 +41,41 @@ internal sealed class SyncFolder
         _paths = paths;
         _book = Path.Combine(paths.StateDir, "folders.json");
         var known = Load().Find(IsHere)?.Id;
-        WasKnown = known is not null;
-        // A folder that is new at this path may be one that was used under another.
-        Id = known ?? TryReadMarker() ?? FileStore.NewId();
+        IsKnown = known is not null;
+        try
+        {
+            // A folder that is new at this path may be one that was used under another.
+            Id = known ?? ReadMarker() ?? FileStore.NewId();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new SyncFolderNotReadyException(paths.FilesDir);
+        }
     }
 
     public string Id { get; private set; }
 
-    /// <summary>Whether a folder at this path was used before, by a version that marks folders.</summary>
-    public bool WasKnown { get; }
+    /// <summary>Whether it is recorded which folder belongs at this path. 1.1.0 did not do that.</summary>
+    public bool IsKnown { get; private set; }
 
     private string Marker => Path.Combine(_paths.FilesDir, MarkerName);
 
-    /// <summary>Takes the folder that is there for the one meant. Its own id counts, if it has one.</summary>
+    /// <summary>
+    /// Takes the folder that is there for the one meant. Its own id counts, if it has one. To be remembered.
+    /// </summary>
     public void Accept()
     {
         Id = ReadMarker() ?? FileStore.NewId();
-        Remember();
+        _remembered = false;
     }
 
     /// <summary>If no files are known here, there is nothing that another folder could be confused with.</summary>
     public void AcceptIfNothingIsKnown(Func<string, bool> hasFiles)
     {
-        if (!hasFiles(Id) && TryReadMarker() is { } there) Id = there;
+        if (hasFiles(Id) || TryReadMarker() is not { } there || there == Id) return;
+        Id = there;
+        _remembered = false;
+        TryRemember();
     }
 
     /// <summary>Gives a folder that carries the marker of another one, being a copy of it, an id of its own.</summary>
@@ -68,6 +83,7 @@ internal sealed class SyncFolder
     {
         if (Id != other.Id) return;
         Id = FileStore.NewId();
+        _remembered = false;
     }
 
     /// <param name="entries">The files that should be in it.</param>
@@ -77,23 +93,35 @@ internal sealed class SyncFolder
         if (marker.Exists && _verified == new Stamp(marker)) return FolderStatus.Ready; // Without opening it.
         _verified = null;
         if (!Directory.Exists(_paths.FilesDir)) return FolderStatus.Missing;
-        var there = ReadMarker();
+        string? there;
+        try
+        {
+            there = ReadMarker();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return FolderStatus.NotReady; // Held by a scanner, or in a cloud whose program does not run yet.
+        }
         if (there == Id)
         {
             _verified = new Stamp(marker);
             return FolderStatus.Ready;
         }
-        if (there is null && (entries.Count == 0 || HasKnownFiles(entries))) return FolderStatus.Ready;
-        return FolderStatus.Different;
+        if (there is not null) return FolderStatus.Different;
+        // The default folder of 1.1.0 is taken whatever is left in it: some people take the files out as they
+        // arrive. This is before it is recorded, so only once.
+        return entries.Count == 0 || (_paths.IsDefault && !IsKnown) || HasKnownFiles(entries)
+            ? FolderStatus.Ready
+            : FolderStatus.Different;
     }
 
     /// <summary>Marks the folder, unless it is marked. Call when it was found to be the right one.</summary>
     public void Mark()
     {
+        TryRemember();
         if (_verified is not null) return;
         try
         {
-            Remember();
             if (ReadMarker() != Id)
             {
                 TryDeleteMarker(); // A damaged one. A hidden file cannot be overwritten.
@@ -121,10 +149,24 @@ internal sealed class SyncFolder
     /// <summary>Saves which folder is at this path.</summary>
     public void Remember()
     {
+        if (_remembered) return;
         var known = Load();
         var here = new KnownFolder(Id, _paths.IsDefault ? null : _paths.FilesDir);
-        if (known.Contains(here)) return;
-        StateFile.Write(_book, known.Where(k => k.Id != Id && !IsHere(k)).Append(here).ToList());
+        if (!known.Contains(here))
+            StateFile.Write(_book, known.Where(k => k.Id != Id && !IsHere(k)).Append(here).ToList());
+        _remembered = IsKnown = true;
+    }
+
+    private void TryRemember()
+    {
+        try
+        {
+            Remember();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Tried again the next time.
+        }
     }
 
     // At least half of them by name, as some may have been deleted. One also has to have the right size, except
@@ -134,7 +176,7 @@ internal sealed class SyncFolder
         var there = entries.Select(e => (Entry: e, File: new FileInfo(Path.Combine(_paths.FilesDir, e.RelativePath))))
             .Where(f => f.File.Exists).ToList();
         return there.Count > 0 && there.Count * 2 >= entries.Count
-            && (!WasKnown || there.Exists(f => f.File.Length == f.Entry.Size || f.File.Length == f.Entry.EditedSize));
+            && (!IsKnown || there.Exists(f => f.File.Length == f.Entry.Size || f.File.Length == f.Entry.EditedSize));
     }
 
     private bool IsHere(KnownFolder known) => known.Path is null ? _paths.IsDefault

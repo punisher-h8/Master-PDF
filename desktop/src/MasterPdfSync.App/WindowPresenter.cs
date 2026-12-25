@@ -45,12 +45,12 @@ internal sealed class WindowPresenter : IDisposable
             Refresh();
         };
         Form.OpenFolderRequested += OpenFolder;
-        Form.OpenRequested += item => WithFile(item, FileLauncher.Open);
-        Form.ShowInFolderRequested += item => WithFile(item, FileLauncher.ShowInFolder);
+        Form.OpenRequested += item => Handler.Run(() => WithFileAsync(item, FileLauncher.Open));
+        Form.ShowInFolderRequested += item => Handler.Run(() => WithFileAsync(item, FileLauncher.ShowInFolder));
         Form.AddRequested += AskForFiles;
-        Form.FilesDropped += files => _ = AddAsync(files);
-        Form.ChangeFolderRequested += () => _ = ChangeFolderAsync();
-        Form.UseAnywayRequested += () => _ = UseAnywayAsync();
+        Form.FilesDropped += files => Handler.Run(() => AddAsync(files));
+        Form.ChangeFolderRequested += () => Handler.Run(ChangeFolderAsync);
+        Form.UseAnywayRequested += () => Handler.Run(UseAnywayAsync);
         Form.AutostartChanged += enabled => Guard(() => _autostart?.Set(enabled));
         Form.UnlinkRequested += id => Guard(() => _host.Devices.Remove(id));
         Form.LinkingChanged += Refresh;
@@ -155,17 +155,27 @@ internal sealed class WindowPresenter : IDisposable
     }
 
     // Looking at the files can take a while on a network drive.
-    private async void LoadRecent()
+    private void LoadRecent()
     {
         _recentChanged = true;
-        if (_loadingRecent) return;
+        if (!_loadingRecent) Handler.Run(LoadRecentAsync);
+    }
+
+    private async Task LoadRecentAsync()
+    {
         _loadingRecent = true;
-        while (_recentChanged && !_disposed)
+        try
         {
-            _recentChanged = false;
-            _recent = await Task.Run(_host.RecentItems);
+            while (_recentChanged && !_disposed)
+            {
+                _recentChanged = false;
+                _recent = await Task.Run(_host.RecentItems);
+            }
         }
-        _loadingRecent = false;
+        finally
+        {
+            _loadingRecent = false;
+        }
         if (!_disposed) Refresh();
     }
 
@@ -185,7 +195,7 @@ internal sealed class WindowPresenter : IDisposable
             Addresses = addresses,
             Folder = _host.Paths.FilesDir,
             FolderMissing = _host.State == SyncState.FolderMissing,
-            OtherFolder = _host.State == SyncState.FolderMissing && _host.IsOtherFolderThere,
+            OtherFolderPdfs = _host.State == SyncState.FolderMissing && _host.IsOtherFolderThere ? _host.OtherFolderPdfs : null,
             CanChangeFolder = CanChangeFolder,
             CanAdd = _host.State is SyncState.Running or SyncState.Paused,
             Busy = _busy,
@@ -221,6 +231,7 @@ internal sealed class WindowPresenter : IDisposable
 
     private string MissingText() => _host.IsOtherFolderThere
         ? UiText.OtherFolder(_host.Paths.FilesDir)
+        : _host.IsFolderNotReady ? UiText.FolderNotReady(_host.Paths.FilesDir)
         : UiText.FolderMissing(_host.Paths.FilesDir);
 
     // No code is made while nobody can see it.
@@ -248,7 +259,7 @@ internal sealed class WindowPresenter : IDisposable
     }
 
     // Where the file is now, or a word that it is gone.
-    private async void WithFile(RecentItem item, Action<string> action)
+    private async Task WithFileAsync(RecentItem item, Action<string> action)
     {
         var path = await Task.Run(() => _host.Locate(item));
         if (_disposed) return;
@@ -271,7 +282,7 @@ internal sealed class WindowPresenter : IDisposable
             InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + @"\Downloads",
             RestoreDirectory = true,
         };
-        if (dialog.ShowDialog(Form) == DialogResult.OK) _ = AddAsync(dialog.FileNames);
+        if (dialog.ShowDialog(Form) == DialogResult.OK) Handler.Run(() => AddAsync(dialog.FileNames));
     }
 
     private async Task AddAsync(IReadOnlyList<string> files)

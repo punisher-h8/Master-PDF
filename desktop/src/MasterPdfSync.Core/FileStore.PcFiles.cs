@@ -46,8 +46,8 @@ public partial class FileStore
         lock (_gate)
         {
             RequireFolder();
-            FollowPhoneFiles(hashes);
-            var files = Pdfs();
+            var files = Pdfs(); // Once: a file renamed between two looks would be lost track of.
+            FollowPhoneFiles(files, hashes);
             var present = files.Select(f => f.Name).Concat(ImagePaths()).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Entries whose file is gone are dropped, whoever they came from.
             var kept = _registry.All().Where(e => present.Contains(e.RelativePath)).ToList();
@@ -139,9 +139,8 @@ public partial class FileStore
     // Lets phone files that the user renamed or moved within the folder stay phone files, told by their content.
     // One that is gone is remembered, as it may still come back. So are those of folders used before, which may
     // have been copied here. The caller holds the gate. Files whose hash is needed are left as they are.
-    private void FollowPhoneFiles(FileHashes hashes)
+    private void FollowPhoneFiles(List<FileInfo> files, FileHashes hashes)
     {
-        var files = Pdfs();
         var present = files.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var entries = _registry.All().ToList();
         var gone = entries.Where(e => IsPhonePdf(e) && !present.Contains(e.RelativePath)).ToList();
@@ -272,8 +271,7 @@ public partial class FileStore
     private void Update(List<RegistryEntry> entries, IReadOnlyList<RegistryEntry> vanished)
     {
         // Had the folder gone away meanwhile, its files would look deleted.
-        if (_registry.Folder.Look(_registry.All()) != FolderStatus.Ready)
-            throw new SyncFolderMissingException(_paths.FilesDir);
+        Require(_registry.Folder.Look(_registry.All()));
         _registry.ReplaceAll(entries, vanished);
     }
 
@@ -285,7 +283,13 @@ public partial class FileStore
         var status = _registry.Folder.Look(_registry.All());
         if (status == FolderStatus.Missing && _paths.CreateFilesDir && _registry.IsEmpty)
             Directory.CreateDirectory(_paths.FilesDir);
-        else if (status != FolderStatus.Ready) throw new SyncFolderMissingException(_paths.FilesDir);
+        else Require(status);
         _registry.Folder.Mark();
+    }
+
+    private void Require(FolderStatus status)
+    {
+        if (status == FolderStatus.NotReady) throw new SyncFolderNotReadyException(_paths.FilesDir);
+        if (status != FolderStatus.Ready) throw new SyncFolderMissingException(_paths.FilesDir);
     }
 }

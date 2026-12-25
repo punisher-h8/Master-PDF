@@ -58,7 +58,7 @@ public sealed class WindowTests
                 Status = UiText.FolderMissingStatus, Folder = @"E:\Master PDF", Error = UiText.FolderMissing(@"E:\Master PDF"),
                 CanAdd = false, FolderMissing = true, Addresses = [], Recent = linked.Recent.Select(r => r with { FullPath = null }).ToList(),
             },
-            "wrong-drive" => Model("folder-missing") with { Error = UiText.OtherFolder(@"E:\Master PDF"), OtherFolder = true },
+            "wrong-drive" => Model("folder-missing") with { Error = UiText.OtherFolder(@"E:\Master PDF"), OtherFolderPdfs = 3 },
             "link-another" => linked with { Qr = qr },
             "empty" => linked with { Recent = [], Folder = @"\\server\shared documents\a rather long folder name\and another one\Master PDF" },
             _ => linked,

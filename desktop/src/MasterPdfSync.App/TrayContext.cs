@@ -20,7 +20,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly Timer _arrivalTimer = new() { Interval = 3000 };
     private readonly DriveWatch _drive;
     private readonly Dictionary<string, int> _arrived = []; // Files per device since the last balloon.
-    private SyncState? _shownState;
+    private readonly MissingFolderNotice _missing = new();
     private bool _exiting;
 
     public TrayContext(SyncHost host, WindowPresenter window, EventWaitHandle show)
@@ -33,10 +33,10 @@ internal sealed class TrayContext : ApplicationContext
         var menu = new ContextMenuStrip { RightToLeft = UiText.Arabic ? RightToLeft.Yes : RightToLeft.No };
         menu.Items.Add(UiText.OpenWindow, null, (_, _) => _window.ShowWindow());
         menu.Items.Add(UiText.OpenFilesFolder, null, (_, _) => _window.OpenFolder());
-        _pauseItem = new ToolStripMenuItem(UiText.Pause, null, async (_, _) => await TogglePauseAsync());
+        _pauseItem = new ToolStripMenuItem(UiText.Pause, null, (_, _) => Handler.Run(TogglePauseAsync));
         menu.Items.Add(_pauseItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(UiText.Exit, null, async (_, _) => await ExitAsync());
+        menu.Items.Add(UiText.Exit, null, (_, _) => Handler.Run(ExitAsync));
         _tray = new NotifyIcon
         {
             Icon = App.MainForm.AppIcon(SystemInformation.SmallIconSize), Text = UiText.AppName,
@@ -45,15 +45,15 @@ internal sealed class TrayContext : ApplicationContext
         _tray.DoubleClick += (_, _) => _window.ShowWindow();
         _tray.BalloonTipClicked += (_, _) => _window.OpenFolder();
 
-        _networkTimer.Tick += async (_, _) =>
+        _networkTimer.Tick += (_, _) => Handler.Run(async () =>
         {
             _networkTimer.Stop();
             await _host.ReadvertiseAsync();
             if (!_exiting) _window.NetworkChanged(); // The addresses in the code may have changed.
-        };
+        });
         _arrivalTimer.Tick += (_, _) => ShowArrivals();
 
-        _drive = new DriveWatch(_host.ReleaseFolder, _host.TakeFolderBack);
+        _drive = new DriveWatch(_host.ReleaseFolder, _host.TakeFolderBack, _host.DriveRemoved);
         _host.StateChanged += OnStateChanged;
         _host.Arrived += OnArrived;
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
@@ -61,11 +61,11 @@ internal sealed class TrayContext : ApplicationContext
         _showWait = ThreadPool.RegisterWaitForSingleObject(show, (_, _) => Post(_window.ShowWindow), null,
             Timeout.Infinite, executeOnlyOnce: false);
 
-        Post(async () =>
+        Post(() => Handler.Run(async () =>
         {
             if (_host.Damaged.Count > 0 || _host.Devices.All().Count == 0) _window.ShowWindow();
             await _host.StartAsync();
-        });
+        }));
     }
 
     // Core and system events arrive on background threads.
@@ -84,9 +84,8 @@ internal sealed class TrayContext : ApplicationContext
         _pauseItem.Text = CanResume(state) ? UiText.Resume : UiText.Pause;
         // The window may be closed, and nothing arrives until the folder is back.
         _tray.Text = state == SyncState.FolderMissing ? UiText.FolderMissingStatus : UiText.AppName;
-        if (state == SyncState.FolderMissing && _shownState != state)
+        if (_missing.IsDue(state))
             _tray.ShowBalloonTip(5000, UiText.FolderMissingStatus, UiText.Ltr(_host.Paths.FilesDir), ToolTipIcon.Warning);
-        _shownState = state;
     });
 
     private static bool CanResume(SyncState state) => state is SyncState.Paused or SyncState.Failed;
@@ -140,7 +139,7 @@ internal sealed class TrayContext : ApplicationContext
         else if (e.CloseReason == CloseReason.TaskManagerClosing && !_exiting)
         {
             e.Cancel = true;
-            Post(async () => await ExitAsync());
+            Post(() => Handler.Run(ExitAsync));
         }
     }
 

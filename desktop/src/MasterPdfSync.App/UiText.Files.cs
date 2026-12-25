@@ -71,6 +71,15 @@ internal static partial class UiText
         "في هذا المكان قرص أو مجلد آخر، وليس مجلد المزامنة: {0}\nلم يُقرأ منه شيء ولم يُكتب فيه شيء. أعد القرص الصحيح فتعود المزامنة وحدها، أو اختر مجلدًا آخر.",
         "A different drive or folder is there now, not the sync folder: {0}\nNothing was read from it or written to it. Connect the right one and sync goes on by itself, or choose another folder."),
         Ltr(folder));
+    /// <summary>What "Use it anyway" leads to.</summary>
+    public static string UseAnywayNote(int pdfs) => pdfs == 0
+        ? T("لا توجد في هذا المجلد ملفات PDF سترسل إلى هواتفك.", "There are no PDFs in this folder that would be sent to your phones.")
+        : T($"إن استعملته، سترسل ملفات PDF التي فيه إلى هواتفك المرتبطة (العدد: {pdfs}).",
+            $"If you use it, the PDFs in it will be sent to your linked phones ({pdfs}).");
+    public static string FolderNotReady(string folder) => string.Format(T(
+        "لا يمكن قراءة المجلد بعد: {0}\nقد يكون برنامج آخر يستعمله، أو لم تعمل خدمة التخزين السحابي بعد. تبدأ المزامنة وحدها عندما يصبح جاهزًا.",
+        "The folder cannot be read yet: {0}\nAnother program may be using it, or the cloud service is not running yet. Sync starts by itself when it is ready."),
+        Ltr(folder));
     public static string UseAnyway => T("استعماله على أي حال", "Use it anyway");
 
     public static string PickFolder => T("اختر المجلد الذي تُحفظ فيه الملفات", "Choose the folder to keep the files in");

@@ -16,7 +16,7 @@ public sealed class DriveWatchTests : IDisposable
 
     private void With(Action<DriveWatch> test) => WindowTests.In(arabic: false, 100, () =>
     {
-        using var watch = new DriveWatch(() => _calls.Add("release"), () => _calls.Add("take back"));
+        using var watch = new DriveWatch(() => _calls.Add("release"), () => _calls.Add("take back"), () => _calls.Add("removed"));
         test(watch);
     });
 
@@ -51,7 +51,7 @@ public sealed class DriveWatchTests : IDisposable
         Assert.False(watch.IsHolding);
         Assert.Equal(["release"], _calls);
         Send(watch, RemoveComplete);
-        Assert.Equal(["release"], _calls); // That the folder is missing shows by itself.
+        Assert.Equal(["release", "removed"], _calls); // The drive may be back at once.
         Assert.Equal(0, watch.Registration);
     });
 

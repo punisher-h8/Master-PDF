@@ -68,7 +68,7 @@ internal sealed class PcFilesMonitor : IDisposable
         }
     }
 
-    private bool IsRunning
+    internal bool IsRunning
     {
         get
         {

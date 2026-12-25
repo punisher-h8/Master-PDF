@@ -34,6 +34,11 @@ public record SyncPaths(string StateDir, string FilesDir)
 /// </summary>
 public class SyncFolderMissingException(string folder) : IOException($"The folder is missing: {folder}");
 
+/// <summary>
+/// The folder is there, but its marker cannot be read yet, so nobody can say whether it is the right one.
+/// </summary>
+public class SyncFolderNotReadyException(string folder) : SyncFolderMissingException(folder);
+
 /// <summary>A file cannot be read now, being open in another program for example, but has to be.</summary>
 public class FileUnreadableException(string fileName) : IOException($"The file cannot be read: {fileName}")
 {

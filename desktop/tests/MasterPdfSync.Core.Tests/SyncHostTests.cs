@@ -799,4 +799,157 @@ public sealed class SyncHostTests : IAsyncLifetime
         Assert.Equal(SyncState.Paused, _host.State);
         Assert.Equal("{half", File.ReadAllText(Path.Combine(Paths.StateDir, "registry.json"))); // For the next start.
     }
+
+    [Theory] // A stick is E:, then F: and chosen again. Nothing changes on it. Then another stick is F:.
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AfterALetterChange_AnotherStickIsStillNoticed(bool restart)
+    {
+        var (e, f) = (Paths.FilesDir + "-E", Paths.FilesDir + "-F");
+        string PcFilesAt(string folder) => string.Join(",", new FileRegistry(Paths with { FilesDir = folder })
+            .All().Where(x => x.Origin == "pc").Select(x => x.RelativePath));
+        await _host.StartAsync();
+        Directory.CreateDirectory(e);
+        File.WriteAllText(Path.Combine(e, "mine.pdf"), "mine");
+        await _host.ChangeFolderAsync(e, move: false, _ => { });
+        await Until(() => PcFilesAt(e) == "mine.pdf", "the first scan");
+        Directory.Move(e, f);
+        await Until(() => _host.State == SyncState.FolderMissing, "the first pause");
+        await _host.ChangeFolderAsync(f, move: false, _ => { });
+        Assert.Equal(SyncState.Running, _host.State);
+        if (restart) await _host.ShutDownAsync();
+        Directory.Move(f, f + "-out");
+        if (!restart) await Until(() => _host.State == SyncState.FolderMissing, "the second pause");
+        Directory.CreateDirectory(f);
+        File.WriteAllText(Path.Combine(f, "somebody else's.pdf"), "private");
+        if (restart)
+        {
+            _host = NewHost();
+            await _host.StartAsync();
+        }
+
+        await Until(() => _host.IsOtherFolderThere, "the notice");
+
+        Assert.Equal(SyncState.FolderMissing, _host.State);
+        Assert.False(File.Exists(Path.Combine(f, ".mpsync-folder")));
+    }
+
+    [Fact]
+    public async Task UseItAnyway_AndTheRightOneBackLater_KeepsItsIds()
+    {
+        await ReplaceFolder();
+        var id = new FileRegistry(Paths with { FilesDir = Paths.FilesDir + "-away" }).All().Single(e => e.Origin == "pc").FileId;
+        await _host.UseFolderAnywayAsync();
+        await Until(() => new FileRegistry(Paths).All().Count == 1, "the listing of the other folder");
+        Directory.Move(Paths.FilesDir, Paths.FilesDir + "-x");
+        Directory.Move(Paths.FilesDir + "-away", Paths.FilesDir);
+        await Until(() => _host.IsOtherFolderThere, "the notice");
+
+        await _host.UseFolderAnywayAsync();
+
+        var phone = PhoneWith(_host.Devices.Add("B").token);
+        Assert.Equal(["pc.pdf"], await phone.Pull());
+        Assert.Equal(id, Assert.Single(phone.Taken).Key);
+    }
+
+    [Fact]
+    public async Task UseItAnyway_SaysHowManyPdfsPhonesWouldGet()
+    {
+        await ReplaceFolder();
+        Assert.Equal(1, _host.OtherFolderPdfs);
+
+        File.WriteAllText(InFiles("second.pdf"), "2");
+        File.WriteAllText(InFiles("a.pdf"), "has the name of a phone file, so it is not offered");
+        File.WriteAllText(InFiles("notes.txt"), "3");
+
+        await Until(() => _host.OtherFolderPdfs == 2, "the new count");
+    }
+
+    [Fact]
+    public async Task NetworkThatIsJustChanging_DoesNotStopTheAdvertising()
+    {
+        var advertised = 0;
+        _host = new SyncHost(new HostOptions(Paths)
+        {
+            Clock = _clock, Address = IPAddress.Loopback, Volumes = _volumes,
+            Advertiser = new CountingAdvertiser(() => advertised++),
+            OwnAddresses = () => throw new System.Net.NetworkInformation.NetworkInformationException(),
+        });
+        _hosts.Add(_host);
+        await _host.StartAsync();
+        _host.Devices.Add("p");
+        _host.Reached(IPEndPoint.Parse("192.168.137.1:53317"));
+
+        await _host.ReadvertiseAsync();
+
+        Assert.Equal(2, advertised);
+        Assert.False(_host.AddressChanged(["192.168.100.3:53317"])); // What is not known is not forgotten.
+    }
+
+    private sealed class CountingAdvertiser(Action started) : IAdvertiser
+    {
+        public bool Start(int port, string fingerprintHex)
+        {
+            started();
+            return true;
+        }
+
+        public void Stop()
+        {
+        }
+    }
+
+    [Theory] // A scanner holds it, or it is a cloud file and the cloud program does not run yet.
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MarkerThatCannotBeRead_IsWaitedFor(bool pathIsKnown)
+    {
+        await _host.StartAsync();
+        await NewPhone("A").Send("from a", "a");
+        File.WriteAllText(InFiles("pc.pdf"), "mine");
+        await Until(() => new FileRegistry(Paths).All().Count == 2, "the registration");
+        await _host.ShutDownAsync();
+        if (!pathIsKnown) File.Delete(Path.Combine(Paths.StateDir, "folders.json"));
+        _host = NewHost();
+        using (new FileStream(InFiles(".mpsync-folder"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await _host.StartAsync();
+            for (var i = 0; i < 5; i++)
+            {
+                Assert.Equal((SyncState.FolderMissing, false, true),
+                    (_host.State, _host.IsOtherFolderThere, _host.IsFolderNotReady));
+                _clock.Advance(TimeSpan.FromSeconds(3));
+                await Task.Delay(50);
+            }
+        }
+
+        await Until(() => _host.State == SyncState.Running, "the start");
+
+        Assert.False(_host.IsFolderNotReady);
+        Assert.Equal(["pc.pdf"], await PhoneWith(_host.Devices.Add("B").token).Pull());
+    }
+
+    [Fact]
+    public async Task DriveThatReturnsAtOnce_IsWatchedAgain()
+    {
+        await _host.StartAsync();
+        _host.ReleaseFolder();
+        _host.DriveRemoved(); // And back before anybody looked.
+
+        await Until(() => _host.IsWatching, "the watching");
+
+        Assert.Equal(SyncState.Running, _host.State);
+    }
+
+    [Fact]
+    public async Task StartingAgain_WatchesAReleasedFolder()
+    {
+        await _host.StartAsync();
+        _host.ReleaseFolder();
+        await _host.PauseAsync();
+
+        await _host.StartAsync();
+
+        Assert.True(_host.IsWatching);
+    }
 }

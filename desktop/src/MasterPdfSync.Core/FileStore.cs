@@ -121,17 +121,18 @@ public partial class FileStore
     private string PlacePcFile(string temp, string wantedName, string sha)
     {
         RequireFolder();
-        FollowPhoneFiles(new FileHashes()); // A phone file just deleted must not leave its registration to this one.
+        FollowPhoneFiles(Pdfs(), new FileHashes()); // A phone file just deleted must not leave its registration to this one.
         var name = FreeName(_paths.FilesDir, wantedName);
         var target = FullPath(name);
+        var placed = new FileInfo(temp);
+        var (size, writtenUtc) = (placed.Length, placed.LastWriteTimeUtc);
         File.SetAttributes(temp, FileAttributes.Normal); // The hidden flag would move with the file.
         File.Move(temp, target);
-        var placed = new FileInfo(target);
-        if (placed.Length > MaxBytes) return name;
+        if (size > MaxBytes) return name;
         var entries = _registry.All();
         // A PC file of that name that was just deleted: this is its new version.
         var id = entries.FirstOrDefault(e => IsAt(e, name))?.FileId ?? IdOfPcFile(name, sha, entries);
-        _registry.Put(new RegistryEntry(id, name, PcOrigin, null, sha, placed.Length, placed.LastWriteTimeUtc));
+        _registry.Put(new RegistryEntry(id, name, PcOrigin, null, sha, size, writtenUtc));
         return name;
     }
 
@@ -197,7 +198,7 @@ public partial class FileStore
         string itemKey, string title, FileHashes hashes)
     {
         RequireFolder();
-        FollowPhoneFiles(hashes);
+        FollowPhoneFiles(Pdfs(), hashes);
         hashes.ThrowIfNeeded();
         var content = new Content(sha, new FileInfo(temp).Length, hashes);
         var owned = _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.OwnerItemKey == itemKey
@@ -229,13 +230,16 @@ public partial class FileStore
 
         var result = adopted ? ReceiveResult.Unchanged : ReceiveResult.Saved;
         RegistryEntry[] pcCopy = [];
+        // As it will be registered. Not asked for later, when the user may have renamed it already.
+        var written = new FileInfo(temp);
+        var (size, writtenUtc) = (written.Length, written.LastWriteTimeUtc);
         try
         {
             var onDisk = new FileInfo(target);
             var overwrite = false; // Only our own file, untouched since we wrote it, may be replaced.
             if (entry is not null && onDisk.Exists)
             {
-                if (content.IsIn(onDisk)) result = ReceiveResult.Unchanged;
+                if (content.IsIn(onDisk)) (result, writtenUtc) = (ReceiveResult.Unchanged, onDisk.LastWriteTimeUtc);
                 else if (Matches(onDisk, entry)) overwrite = true;
                 else
                 {
@@ -265,13 +269,12 @@ public partial class FileStore
             return (ReceiveResult.Busy, relativePath);
         }
 
-        var written = new FileInfo(target);
         // We cannot prove we wrote an adopted file, so it is stamped to count as modified until a new version
         // replaces it: the first one then keeps it as the PC copy.
         var unproven = adopted || (result == ReceiveResult.Unchanged && entry?.LastWriteUtc == DateTime.MinValue);
         // An old file that was deleted leaves its path free for the new one, which then replaces its entry.
         var saved = new RegistryEntry(entry?.FileId ?? NewId(), relativePath, deviceId, itemKey, sha,
-            written.Length, unproven ? DateTime.MinValue : written.LastWriteTimeUtc, title);
+            size, unproven ? DateTime.MinValue : writtenUtc, title);
         _registry.Put([.. detached.Where(d => !d.RelativePath.Equals(relativePath, StringComparison.OrdinalIgnoreCase)),
             .. pcCopy, saved]);
         return (result, relativePath);

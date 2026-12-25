@@ -182,10 +182,13 @@ public sealed class FolderIdentityTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task FolderOf110_IsAdoptedIfTheFilesAreThere(bool there)
+    [InlineData(true, true)]
+    [InlineData(true, false)] // Somebody who takes the files out as they arrive.
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task FolderOf110_IsAdopted_TheDefaultOneWhateverIsInIt(bool isDefault, bool there)
     {
+        var folder = _a with { IsDefault = isDefault };
         var store = Open(_a);
         foreach (var name in new[] { "a", "b", "c" }) await Send(store, name, name);
         AsOf110();
@@ -194,12 +197,21 @@ public sealed class FolderIdentityTests : IDisposable
         if (!there) foreach (var file in Directory.GetFiles(_a.FilesDir)) File.Delete(file);
         File.WriteAllText(In(_a, "x.pdf"), "of the pc");
 
-        if (there)
+        if (!isDefault && !there)
         {
-            Assert.Equal("x.pdf", Assert.Single(Open(_a).ListPcFiles()).RelativePath);
-            Assert.True(File.Exists(In(_a, Marker)));
+            Assert.Throws<SyncFolderMissingException>(() => Open(folder).ListPcFiles());
+            return;
         }
-        else Assert.Throws<SyncFolderMissingException>(() => Open(_a).ListPcFiles());
+        store = Open(folder);
+        Assert.Equal("x.pdf", Assert.Single(store.ListPcFiles()).RelativePath);
+        Assert.True(File.Exists(In(_a, Marker)));
+
+        // Only the once: from now on another folder in its place is noticed, in this run and the next.
+        Move(_a, _b);
+        Directory.CreateDirectory(_a.FilesDir);
+        File.WriteAllText(In(_a, "private.pdf"), "somebody else's");
+        Assert.Throws<SyncFolderMissingException>(() => store.ListPcFiles());
+        Assert.Throws<SyncFolderMissingException>(() => Open(folder).ListPcFiles());
     }
 
     // Leaves the state and the folder as 1.1.0 would.
@@ -246,5 +258,34 @@ public sealed class FolderIdentityTests : IDisposable
         Assert.Equal(id, Assert.Single(moved.ListPcFiles()).FileId);
         Assert.Equal(ReceiveResult.Unchanged, await Send(moved, "pixels", "scan.jpg", ItemKind.Image));
         Assert.DoesNotContain("files", File.ReadAllText(Path.Combine(_a.StateDir, "folders.json"))); // No path at all.
+    }
+
+    [Fact] // The whole folder copied, marker included; used, changed, and the first one used again.
+    public async Task FolderCopiedWithItsMarker_OffersNoPhoneFile_InEitherDirection()
+    {
+        var a = Open(_a);
+        await Send(a, "one", "doc");
+        await Send(a, "two", "two");
+        File.WriteAllText(In(_a, "pc.pdf"), "mine");
+        File.WriteAllText(In(_a, "two.pdf"), "two, edited");
+        var id = Assert.Single(a.ListPcFiles()).FileId;
+        Directory.CreateDirectory(_b.FilesDir);
+        foreach (var file in Directory.GetFiles(_a.FilesDir)) File.Copy(file, In(_b, Path.GetFileName(file)));
+        a.PrepareToLeave();
+        a.Close();
+
+        var b = Open(_b);
+        Assert.Equal(id, Assert.Single(b.ListPcFiles()).FileId);
+        await Send(b, "one, new", "doc");
+        File.Delete(In(_b, "two.pdf"));
+        await Send(b, "three", "three");
+        b.ListPcFiles();
+        b.PrepareToLeave();
+        b.Close();
+
+        var back = Open(_a);
+        Assert.Equal("pc.pdf", Assert.Single(back.ListPcFiles()).RelativePath);
+        await Send(back, "one, newest", "doc");
+        Assert.Equal("pc.pdf", Assert.Single(back.ListPcFiles()).RelativePath);
     }
 }

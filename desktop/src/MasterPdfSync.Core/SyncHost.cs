@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 
 namespace MasterPdfSync.Core;
 
@@ -75,6 +76,15 @@ public sealed class SyncHost
     /// </summary>
     public bool IsOtherFolderThere { get; private set; }
 
+    /// <summary>
+    /// While the folder is missing: whether it is there but cannot be read yet, so that nobody knows if it is the
+    /// right one.
+    /// </summary>
+    public bool IsFolderNotReady { get; private set; }
+
+    /// <summary>How many PDFs of the other folder phones would be sent if it were used.</summary>
+    public int OtherFolderPdfs { get; private set; }
+
     /// <summary>Whether a handle of the folder is held, to hear of changes in it.</summary>
     public bool IsWatching => _session?.Monitor.IsWatching == true;
     public SyncState State { get; private set; } = SyncState.Starting;
@@ -107,6 +117,7 @@ public sealed class SyncHost
     public Task StartAsync() => ExclusiveAsync(() =>
     {
         _wanted = true;
+        _released = false;
         return RunAsync();
     });
 
@@ -129,8 +140,11 @@ public sealed class SyncHost
     {
         if (State != SyncState.FolderMissing || !IsOtherFolderThere) return;
         if (!StateRecovery.IsRegistryDamaged(_paths)) new FileRegistry(_paths).SaveForFolder();
-        new SyncFolder(_paths).Accept();
+        var folder = new SyncFolder(_paths);
+        folder.Accept();
+        folder.Remember();
         _wanted = true;
+        _released = false;
         await RunAsync().ConfigureAwait(false);
     });
 
@@ -148,6 +162,15 @@ public sealed class SyncHost
     {
         _released = false;
         if (_port > 0) _session?.Monitor.Start();
+    }
+
+    /// <summary>
+    /// The drive was removed. It may be back before that was noticed, and then it has to be watched again.
+    /// </summary>
+    public void DriveRemoved()
+    {
+        _released = false;
+        CheckFolder();
     }
 
     /// <summary>
@@ -177,8 +200,15 @@ public sealed class SyncHost
     /// <summary>The network changed: the addresses phones are told may be others now.</summary>
     public Task ReadvertiseAsync() => ExclusiveAsync(() =>
     {
-        var own = _options.OwnAddresses();
-        lock (_usedNow) _usedNow.RemoveWhere(a => !own.Contains(a.Address));
+        try
+        {
+            var own = _options.OwnAddresses();
+            lock (_usedNow) _usedNow.RemoveWhere(a => !own.Contains(a.Address));
+        }
+        catch (NetworkInformationException)
+        {
+            // The adapters are changing. Another change is reported when they are done.
+        }
         if (_port is > 0 and var port) _options.Advertiser.Start(port, Certificates.FingerprintHex);
         return Task.CompletedTask;
     });
@@ -353,10 +383,11 @@ public sealed class SyncHost
         {
             Enter(SyncState.Paused);
         }
-        catch (Exception e) when (folderIsBack && e is IOException or UnauthorizedAccessException
-                                  && e is not NoFreePortException)
+        catch (Exception e) when (e is SyncFolderNotReadyException
+            || (folderIsBack && e is IOException or UnauthorizedAccessException && e is not NoFreePortException))
         {
             await HaltAsync().ConfigureAwait(false);
+            (IsOtherFolderThere, IsFolderNotReady) = (false, true);
             Enter(SyncState.FolderMissing);
         }
         catch (Exception e)
@@ -385,11 +416,13 @@ public sealed class SyncHost
         else if (status != FolderStatus.Ready)
         {
             IsOtherFolderThere = status == FolderStatus.Different;
+            IsFolderNotReady = status == FolderStatus.NotReady;
+            OtherFolderPdfs = IsOtherFolderThere ? CountPdfsToSend() : 0;
             _session?.Store.Close();
             _session = null; // Everything is read again when the folder is back.
             return null;
         }
-        IsOtherFolderThere = false;
+        IsOtherFolderThere = IsFolderNotReady = false;
         if (_session is { } open) return open;
 
         if (StateRecovery.RecoverRegistry(paths, _starting.Token))
@@ -422,14 +455,33 @@ public sealed class SyncHost
         var paths = _paths;
         if (_session?.Registry is { } open) return open.Folder.Look(open.All());
         if (!Directory.Exists(paths.FilesDir)) return FolderStatus.Missing;
-        if (StateRecovery.IsRegistryDamaged(paths))
+        try
         {
-            // Only the marker can tell. 1.1.0 left none.
-            var folder = new SyncFolder(paths);
-            return folder.WasKnown && !folder.IsMarked ? FolderStatus.Different : FolderStatus.Ready;
+            if (StateRecovery.IsRegistryDamaged(paths))
+            {
+                // Only the marker can tell. 1.1.0 left none.
+                var folder = new SyncFolder(paths);
+                var status = folder.Look([]);
+                return status == FolderStatus.Ready && folder.IsKnown && !folder.IsMarked ? FolderStatus.Different : status;
+            }
+            var registry = new FileRegistry(paths);
+            return registry.Folder.Look(registry.All());
         }
-        var registry = new FileRegistry(paths);
-        return registry.Folder.Look(registry.All());
+        catch (SyncFolderNotReadyException)
+        {
+            return FolderStatus.NotReady;
+        }
+    }
+
+    // Without those named like a phone file, which are not offered.
+    private int CountPdfsToSend()
+    {
+        if (StateRecovery.IsRegistryDamaged(_paths)) return 0; // Then all of them count as phone files.
+        var registry = new FileRegistry(_paths);
+        var ofPhones = registry.All().Concat(registry.Elsewhere()).Where(e => e.Origin != "pc").Select(e => e.RelativePath);
+        return new DirectoryInfo(_paths.FilesDir).EnumerateFiles("*.pdf")
+            .Where(f => f.Length <= FileStore.MaxBytes).Select(f => f.Name)
+            .Except(ofPhones, StringComparer.OrdinalIgnoreCase).Count();
     }
 
     // Only a first start makes the folder: with files registered, one that is not there is missing.
@@ -488,7 +540,7 @@ public sealed class SyncHost
         if (move)
         {
             session!.Store.Close(); // A request the server cut off may still be running.
-            return new FolderMove(old, next, session.Registry, save).Run(progress, _closing.Token);
+            return new FolderMove(old, next, session.Registry, save, target).Run(progress, _closing.Token);
         }
         if (session is not null)
         {
@@ -501,6 +553,7 @@ public sealed class SyncHost
         {
             if (error is not null) throw new IOException(error.Message, error);
             save();
+            target.Mark(); // From now on another folder at this path is noticed.
         }
         catch (Exception)
         {
@@ -535,17 +588,29 @@ public sealed class SyncHost
     // Asking a network folder that is gone can take long, so the gate is not held for it.
     private bool NeedsAttention()
     {
-        if (State == SyncState.Running) return LookAtFolder() != FolderStatus.Ready;
+        if (State == SyncState.Running)
+            // A marker that somebody holds for a moment is no reason to stop.
+            return LookAtFolder() is FolderStatus.Missing or FolderStatus.Different || ShouldWatchAgain;
         if (State != SyncState.FolderMissing || !_wanted) return false;
         var status = LookAtFolder();
         return status == FolderStatus.Ready || (status == FolderStatus.Different) != IsOtherFolderThere
+            || (status == FolderStatus.NotReady) != IsFolderNotReady
+            || (status == FolderStatus.Different && CountPdfsToSend() != OtherFolderPdfs)
             || (status == FolderStatus.Missing && MayCreate(_paths));
     }
+
+    private bool ShouldWatchAgain => !_released && _session?.Monitor.IsRunning == false;
 
     private async Task FollowFolderAsync()
     {
         if (!NeedsAttention()) return;
         var wasRunning = State == SyncState.Running;
+        if (wasRunning && ShouldWatchAgain && LookAtFolder() == FolderStatus.Ready)
+        {
+            _session!.Monitor.Start();
+            Enter(SyncState.Running);
+            return;
+        }
         if (wasRunning) await HaltAsync().ConfigureAwait(false);
         _released = false;
         await RunAsync(folderIsBack: true).ConfigureAwait(false);

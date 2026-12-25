@@ -212,5 +212,7 @@ public sealed class UiTextTests : IDisposable
         Assert.NotEqual(UiText.FolderMissing(@"E:\\x"), UiText.OtherFolder(@"E:\\x"));
         Assert.Contains(@"E:\\x", UiText.OtherFolder(@"E:\\x"));
         Assert.NotEqual(UiText.Moving, UiText.Switching);
+        Assert.Contains("37", UiText.UseAnywayNote(37));
+        Assert.NotEqual(UiText.OtherFolder(@"E:\\x"), UiText.FolderNotReady(@"E:\\x"));
     }
 }
