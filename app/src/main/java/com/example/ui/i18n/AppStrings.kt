@@ -562,8 +562,13 @@ sealed interface AppStrings {
             ScanFilterMode.ORIGINAL -> "أصلي"
             ScanFilterMode.SHADOW_REMOVAL -> "إزالة الظل"
             ScanFilterMode.AUTO_ENHANCE -> "تحسين تلقائي"
+            ScanFilterMode.CLEAN -> "نظيف"
+            ScanFilterMode.CLEAN_GRAY -> "نظيف رمادي"
         }
-        EnglishStrings -> mode.label
+        EnglishStrings -> when (mode) {
+            ScanFilterMode.CLEAN -> "Clean"
+            else -> mode.label
+        }
     }
 
     fun scanIntensityLabel(): String = when (this) {

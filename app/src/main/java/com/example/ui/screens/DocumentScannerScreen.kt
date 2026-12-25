@@ -104,7 +104,7 @@ fun DocumentScannerScreen(
     val docTitle = remember { "Scan_${java.text.SimpleDateFormat("MMdd_HHmm", java.util.Locale.US).format(java.util.Date())}" }
     var scannedPages by remember { mutableStateOf<List<ScannedPageItem>>(emptyList()) }
     var activePageIndex by remember { mutableIntStateOf(0) }
-    var defaultFilter by remember { mutableStateOf(ScanFilterMode.MAGIC_SCAN) }
+    var defaultFilter by remember { mutableStateOf(ScanFilterMode.CLEAN) }
     var defaultIntensity by remember { mutableIntStateOf(100) }
     var defaultSharpen by remember { mutableIntStateOf(0) }
     val pageSize = PageSizePreset.A4
@@ -512,7 +512,9 @@ fun DocumentScannerScreen(
                             )
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(ScanFilterMode.entries) { mode ->
+                            // The Clean filters come first in the row, as the recommended choice.
+                            val cleanFirst = listOf(ScanFilterMode.CLEAN, ScanFilterMode.CLEAN_GRAY)
+                            items(cleanFirst + (ScanFilterMode.entries - cleanFirst.toSet())) { mode ->
                                 FilterChip(
                                     selected = activePage.filterMode == mode,
                                     onClick = {

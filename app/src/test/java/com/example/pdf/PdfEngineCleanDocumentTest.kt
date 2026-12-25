@@ -1,0 +1,151 @@
+package com.example.pdf
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import com.example.data.ScanFilterMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.random.Random
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class PdfEngineCleanDocumentTest {
+
+    private fun lum(p: Int) = 0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)
+
+    private fun uniform(w: Int, h: Int, r: Int, g: Int = r, b: Int = r): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(Color.rgb(r, g, b))
+        return bmp
+    }
+
+    // Paper 240, illumination 1.0 (left) to 0.5 (right), black text bars, one blue stamp.
+    private fun page(): Bitmap {
+        val w = 400
+        val h = 500
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) for (x in 0 until w) {
+            val k = 1.0 - 0.5 * x / (w - 1)
+            var r = 240
+            var g = 240
+            var b = 240
+            val textBar = y in 100..103 && (x in 20..110 || x in 280..370)
+            val stamp = y in 200..229 && (x in 60..89 || x in 300..329)
+            if (textBar) { r = 30; g = 30; b = 30 }
+            if (stamp) { r = 40; g = 60; b = 200 }
+            bmp.setPixel(x, y, Color.rgb((r * k).toInt(), (g * k).toInt(), (b * k).toInt()))
+        }
+        return bmp
+    }
+
+    @Test
+    fun `clean whitens paper under uneven light and keeps ink dark and the stamp blue`() {
+        val src = page()
+        val out = PdfEngine.applyCleanDocument(src, keepColor = true)
+        assertNotSame(src, out)
+        assertEquals(src.width, out.width)
+        assertEquals(src.height, out.height)
+        for (x in listOf(10, 390)) {
+            assertTrue("paper x=$x lum ${lum(out.getPixel(x, 300))}", lum(out.getPixel(x, 300)) >= 245)
+        }
+        for (x in listOf(60, 330)) {
+            assertTrue("text x=$x", lum(out.getPixel(x, 101)) <= 90)
+        }
+        for (x in listOf(75, 315)) {
+            val p = out.getPixel(x, 215)
+            assertTrue("stamp x=$x B-R=${Color.blue(p) - Color.red(p)}", Color.blue(p) - Color.red(p) >= 80)
+        }
+    }
+
+    @Test
+    fun `clean gray drops the stamp colour`() {
+        val out = PdfEngine.applyCleanDocument(page(), keepColor = false)
+        for (x in listOf(75, 315)) {
+            val p = out.getPixel(x, 215)
+            assertTrue("R=${Color.red(p)} B=${Color.blue(p)}", Math.abs(Color.red(p) - Color.blue(p)) <= 3)
+        }
+    }
+
+    @Test
+    fun `an all white page stays white`() {
+        val out = PdfEngine.applyCleanDocument(uniform(64, 64, 255), true)
+        assertTrue(lum(out.getPixel(32, 32)) >= 250)
+    }
+
+    @Test
+    fun `an all black page stays black`() {
+        val out = PdfEngine.applyCleanDocument(uniform(64, 64, 0), true)
+        assertTrue(lum(out.getPixel(32, 32)) <= 15)
+    }
+
+    @Test
+    fun `a uniform grey page is shadowed paper and becomes white`() {
+        val out = PdfEngine.applyCleanDocument(uniform(64, 64, 128), true)
+        assertTrue(lum(out.getPixel(32, 32)) >= 235)
+    }
+
+    @Test
+    fun `a dark photo is not blown out`() {
+        val rnd = Random(7)
+        val bmp = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 120) for (x in 0 until 120) {
+            bmp.setPixel(x, y, Color.rgb(rnd.nextInt(20, 91), rnd.nextInt(20, 91), rnd.nextInt(20, 91)))
+        }
+        val out = PdfEngine.applyCleanDocument(bmp, true)
+        var sum = 0.0
+        var white = 0
+        for (y in 0 until 120) for (x in 0 until 120) {
+            val l = lum(out.getPixel(x, y))
+            sum += l
+            if (l > 230) white++
+        }
+        assertTrue("mean ${sum / 14400}", sum / 14400 <= 120)
+        assertTrue("white share $white", white < 14400 / 2)
+    }
+
+    @Test
+    fun `tiny bitmaps do not throw`() {
+        assertEquals(1, PdfEngine.applyCleanDocument(uniform(1, 1, 200), true).width)
+        assertEquals(3, PdfEngine.applyCleanDocument(uniform(3, 3, 200), false).height)
+    }
+
+    @Test
+    fun `processScannedBitmap at intensity 0 returns the input pixels`() {
+        val src = page()
+        val out = PdfEngine.processScannedBitmap(src, 0, ScanFilterMode.CLEAN, 0, 0)
+        for ((x, y) in listOf(10 to 10, 75 to 215, 390 to 300, 60 to 101)) {
+            val a = src.getPixel(x, y)
+            val b = out.getPixel(x, y)
+            assertTrue(Math.abs(Color.red(a) - Color.red(b)) <= 2)
+            assertTrue(Math.abs(Color.green(a) - Color.green(b)) <= 2)
+            assertTrue(Math.abs(Color.blue(a) - Color.blue(b)) <= 2)
+        }
+    }
+
+    @Test
+    fun `processScannedBitmap at intensity 100 equals the filter plus rotation and keeps the caller bitmap`() {
+        val src = page()
+        val out = PdfEngine.processScannedBitmap(src, 0, ScanFilterMode.CLEAN, 100, 0)
+        val direct = PdfEngine.applyCleanDocument(src, true)
+        for ((x, y) in listOf(10 to 10, 75 to 215, 390 to 300, 60 to 101)) {
+            assertEquals(direct.getPixel(x, y), out.getPixel(x, y))
+        }
+        assertTrue("the caller's bitmap must stay usable", !src.isRecycled)
+        val gray = PdfEngine.processScannedBitmap(src, 0, ScanFilterMode.CLEAN_GRAY, 100, 0)
+        val p = gray.getPixel(75, 215)
+        assertTrue(Math.abs(Color.red(p) - Color.blue(p)) <= 3)
+    }
+
+    @Test
+    fun `clean with rotation 90 swaps the dimensions`() {
+        val src = page()
+        val out = PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.CLEAN, 100, 0)
+        assertEquals(src.height, out.width)
+        assertEquals(src.width, out.height)
+    }
+}

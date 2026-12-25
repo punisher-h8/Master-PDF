@@ -98,7 +98,7 @@ private enum class CameraCapturePreset(
     val defaultFilter: ScanFilterMode,
     val icon: ImageVector
 ) {
-    DOCUMENT(ScanFilterMode.MAGIC_SCAN, Icons.Default.Description),
+    DOCUMENT(ScanFilterMode.CLEAN, Icons.Default.Description),
     ID_CARD(ScanFilterMode.WARM_ARCHIVE, Icons.Default.Badge),
     PHOTO(ScanFilterMode.ORIGINAL, Icons.Default.PhotoCamera)
 }

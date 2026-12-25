@@ -52,7 +52,9 @@ enum class ScanFilterMode(val label: String) {
     WARM_ARCHIVE("Warm Paper"),
     ORIGINAL("Original"),
     SHADOW_REMOVAL("Shadow Clean"),
-    AUTO_ENHANCE("Auto Enhance")
+    AUTO_ENHANCE("Auto Enhance"),
+    CLEAN("Clean Doc"),
+    CLEAN_GRAY("Clean Gray")
 }
 
 enum class ExportImageFormat(val label: String, val mimeType: String, val extension: String) {
@@ -64,7 +66,7 @@ data class ScannedPageItem(
     val id: String,
     val uri: Uri,
     val rotationDegrees: Int = 0,
-    val filterMode: ScanFilterMode = ScanFilterMode.MAGIC_SCAN,
+    val filterMode: ScanFilterMode = ScanFilterMode.CLEAN,
     // 0..100: how strongly the active filter is applied (100 = full filter, 0 = unfiltered).
     val filterIntensityPercent: Int = 100,
     // 0..100: text-sharpness amount applied on top of the filter (0 = no sharpening).

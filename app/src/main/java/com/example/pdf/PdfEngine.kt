@@ -441,6 +441,35 @@ object PdfEngine {
                     )
                 )
             }
+            // CLEAN and CLEAN_GRAY: thumbnails and the quick placeholder only. The real
+            // illumination-flattening algorithm is applyCleanDocument.
+            ScanFilterMode.CLEAN -> {
+                val contrast = 1.5f
+                val translate = (-0.5f * contrast + 0.5f) * 255f + 30f
+                ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, translate,
+                        0f, contrast, 0f, 0f, translate,
+                        0f, 0f, contrast, 0f, translate,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            }
+            ScanFilterMode.CLEAN_GRAY -> {
+                val gray = ColorMatrix().apply { setSaturation(0f) }
+                val contrast = 1.5f
+                val translate = (-0.5f * contrast + 0.5f) * 255f + 20f
+                val boost = ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, translate,
+                        0f, contrast, 0f, 0f, translate,
+                        0f, 0f, contrast, 0f, translate,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+                gray.postConcat(boost)
+                gray
+            }
             ScanFilterMode.AUTO_ENHANCE -> {
                 // Stronger contrast boost around mid-grey to approximate auto black/white points
                 val contrast = 1.6f
@@ -872,14 +901,16 @@ object PdfEngine {
         val canvas = Canvas(output)
         canvas.drawColor(Color.WHITE)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
-            // SHADOW_REMOVAL and AUTO_ENHANCE, like BLACK_WHITE, run their own real per-pixel
+            // SHADOW_REMOVAL, AUTO_ENHANCE, CLEAN and CLEAN_GRAY, like BLACK_WHITE, run their own real per-pixel
             // algorithm below instead of using the ColorMatrix tint as their actual visual
             // effect -- the tint is only a cheap approximation used for the live Compose
             // preview. Applying it here too would double up on top of the real algorithm, so
             // it's skipped for these two modes exactly as it already is for ORIGINAL.
             if (filterMode != ScanFilterMode.ORIGINAL &&
                 filterMode != ScanFilterMode.SHADOW_REMOVAL &&
-                filterMode != ScanFilterMode.AUTO_ENHANCE
+                filterMode != ScanFilterMode.AUTO_ENHANCE &&
+                filterMode != ScanFilterMode.CLEAN &&
+                filterMode != ScanFilterMode.CLEAN_GRAY
             ) {
                 colorFilter = ColorMatrixColorFilter(scanFilterColorMatrix(filterMode))
             }
@@ -919,6 +950,14 @@ object PdfEngine {
             val preAutoEnhance = output
             output = applyAutoEnhance(output)
             if (preAutoEnhance !== output) preAutoEnhance.recycle()
+        } else if (filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY) {
+            // Same recycle-early discipline as the branches above: `output` is our own drawn
+            // copy, so it is recycled as soon as the clean filter has produced its result.
+            // `rotated` stays alive (blendTowardOriginal still needs it) and is never recycled
+            // here.
+            val preClean = output
+            output = applyCleanDocument(output, keepColor = filterMode == ScanFilterMode.CLEAN)
+            if (preClean !== output) preClean.recycle()
         }
         val preBlend = output
         output = blendTowardOriginal(rotated, output, filterIntensityPercent)

@@ -3,6 +3,7 @@ package com.example.pdf
 import com.example.data.ScanFilterMode
 import com.example.ui.i18n.ArabicStrings
 import com.example.ui.i18n.EnglishStrings
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,5 +33,20 @@ class AppStringsScanFilterTest {
             assertTrue(strings.scanSharpenLabel().isNotBlank())
             assertTrue(strings.scanSharpenPreviewOnlyHint().isNotBlank())
         }
+    }
+
+    @Test
+    fun `the clean filter labels are non-blank and distinct in both languages`() {
+        for (strings in listOf(ArabicStrings, EnglishStrings)) {
+            val clean = strings.scanFilterLabel(ScanFilterMode.CLEAN)
+            val cleanGray = strings.scanFilterLabel(ScanFilterMode.CLEAN_GRAY)
+            assertTrue(clean.isNotBlank())
+            assertTrue(cleanGray.isNotBlank())
+            assertNotEquals(clean, cleanGray)
+        }
+        assertEquals("Clean", EnglishStrings.scanFilterLabel(ScanFilterMode.CLEAN))
+        assertEquals("Clean Gray", EnglishStrings.scanFilterLabel(ScanFilterMode.CLEAN_GRAY))
+        assertEquals("نظيف", ArabicStrings.scanFilterLabel(ScanFilterMode.CLEAN))
+        assertEquals("نظيف رمادي", ArabicStrings.scanFilterLabel(ScanFilterMode.CLEAN_GRAY))
     }
 }
