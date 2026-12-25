@@ -152,11 +152,14 @@ class DriveBackupSectionTest {
 
     @Test
     fun conflictsAndDocumentsDeletedElsewhere_areNamed_andNotWaiting() {
-        show(on.copy(total = 5, skipped = 0, conflicts = 2, gone = 1))
+        show(on.copy(total = 6, skipped = 0, conflicts = 2, conflictTitles = listOf("Book", "Notes"), gone = 1, notLinked = 1))
         text(s.driveConflicts(2)).assertExists()
+        text(s.driveConflictHint).assertExists()
+        compose.onNodeWithText("Book", substring = true).assertExists()
+        text(s.driveNotLinked(1)).assertExists()
         text(s.driveGone(1)).assertExists()
         text(s.driveWaiting(0)).assertDoesNotExist()
-        text(s.driveWaiting(3)).assertDoesNotExist()
+        compose.onNodeWithText(s.driveWaiting(9).dropLast(1), substring = true).assertDoesNotExist()
         text(s.cloudInfoSynced).assertExists()
     }
 

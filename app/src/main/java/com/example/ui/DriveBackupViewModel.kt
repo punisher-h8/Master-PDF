@@ -26,6 +26,7 @@ import com.example.drive.DriveSession
 import com.example.drive.MAX_BACKUP_BYTES
 import com.example.drive.driveAuthorizer
 import com.example.drive.fileFingerprint
+import com.example.drive.unlinkedKey
 import com.example.drive.unmeteredNetwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +61,12 @@ data class DriveBackupUiState(
     val conflicts: Int = 0,
     /** Deleted from the account on another device. */
     val gone: Int = 0,
+    /** Their titles. */
+    val conflictTitles: List<String> = emptyList(),
+    /** Documents of a project that is not in the user's account. */
+    val notLinked: Int = 0,
+    /** Cloud projects that are about to be deleted. */
+    val deleting: Set<String> = emptySet(),
     val lastBackupAt: Long? = null,
     val problem: DriveProblem? = null,
     val running: Boolean = false,
@@ -80,7 +87,7 @@ data class DriveBackupUiState(
     val messageAnnounced: Boolean = false
 ) {
     val backedUp: Int get() = backedUpDocuments.size
-    val waiting: Int get() = total - backedUp - skipped - conflicts - gone
+    val waiting: Int get() = total - backedUp - skipped - conflicts - gone - notLinked
     val busy: Boolean get() = activity != null && !waitingForUser
 
     /** Whether "synced" is true of the PDF files too. */
@@ -105,7 +112,8 @@ class DriveBackupViewModel internal constructor(
 
     /** The user's library as it is on this phone. [absent] are the cloud projects without their PDF here. */
     private class Local(
-        val backedUp: Set<Long>, val total: Int, val skipped: Int, val conflicts: Int, val gone: Int, val absent: Set<String>
+        val backedUp: Set<Long>, val total: Int, val skipped: Int, val conflicts: List<String>, val gone: Int,
+        val notLinked: Int, val deleting: Set<String>, val absent: Set<String>
     )
 
     /** The projects that were looked for in Drive, and those of them that have a backup. */
@@ -126,7 +134,10 @@ class DriveBackupViewModel internal constructor(
             backedUpDocuments = local.backedUp,
             total = local.total,
             skipped = local.skipped,
-            conflicts = local.conflicts,
+            conflicts = local.conflicts.size,
+            conflictTitles = local.conflicts,
+            notLinked = local.notLinked,
+            deleting = local.deleting,
             gone = local.gone,
             running = running,
             wifi = wifi,
@@ -166,7 +177,8 @@ class DriveBackupViewModel internal constructor(
         val present = mutableSetOf<String>()
         var total = 0
         var skipped = 0
-        var conflicts = 0
+        var notLinked = 0
+        val conflicts = mutableListOf<String>()
         var gone = 0
         for (doc in documents) {
             val file = File(doc.uriString)
@@ -174,23 +186,33 @@ class DriveBackupViewModel internal constructor(
             val projectId = doc.cloudProjectId
             val row = rowOf[projectId]
             val own = row?.takeIf { it.documentId == doc.id }
+            // Another user's.
+            if (projectId in others || projectId == null && unlinkedKey(doc.id) in others) continue
             if (projectId != null) {
-                if (projectId in others || doc.isFakeTextPdf(typeOf?.get(projectId), linked = own != null)) continue
+                if (doc.isFakeTextPdf(typeOf?.get(projectId), linked = own != null)) {
+                    // Unless the user wrote it, here and offline. It is still not what the project is.
+                    if (unlinkedKey(doc.id) in rowOf) total++
+                    continue
+                }
                 present += projectId
-                // Linked by an older version of the app, and not for this user.
-                if (row == null && typeOf != null && projectId !in typeOf) continue
             }
             total++
+            // Linked by an older version of the app, to a project that is not in this account.
+            if (projectId != null && row == null && typeOf != null && projectId !in typeOf) {
+                notLinked++
+                continue
+            }
             val current = own?.confirmedMd5 != null && own.fingerprint == fileFingerprint(file)
             when {
                 own?.state == BackupState.DONE && current -> backedUp += doc.id
-                own?.state == BackupState.CONFLICT && current -> conflicts++
+                own?.state == BackupState.CONFLICT && current -> conflicts += doc.title
                 own?.state == BackupState.GONE -> gone++
                 file.length() > MAX_BACKUP_BYTES -> skipped++
             }
         }
-        val absent = typeOf?.keys.orEmpty() - present
-        return Local(backedUp, total, skipped, conflicts, gone, absent)
+        val deleting = rows.filter { it.state.isDeletion }.map { it.projectId }.toSet()
+        val absent = typeOf?.keys.orEmpty() - present - deleting
+        return Local(backedUp, total, skipped, conflicts, gone, notLinked, deleting, absent)
     }
 
     /** Finds out which of the projects that are not on this phone have a backup. Never asks for anything. */
@@ -207,9 +229,12 @@ class DriveBackupViewModel internal constructor(
         }
     }
 
-    /** Offline they may never come. */
-    private suspend fun currentProjects(): List<CloudPdfProject> =
-        withTimeoutOrNull(projectsTimeoutMs) { projects.first() } ?: throw IOException("Projects not known")
+    /** Without those that are about to be deleted. Offline they may never come. */
+    private suspend fun currentProjects(): List<CloudPdfProject> {
+        val all = withTimeoutOrNull(projectsTimeoutMs) { projects.first() } ?: throw IOException("Projects not known")
+        val deleting = local.first().deleting
+        return all.filter { it.id !in deleting }
+    }
 
     /** Looks again, when the settings are opened or Drive has just become accessible. */
     fun refresh() {

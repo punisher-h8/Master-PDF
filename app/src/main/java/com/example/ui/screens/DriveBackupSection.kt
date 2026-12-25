@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.UiSoundType
@@ -50,6 +51,8 @@ import com.example.ui.components.rememberUiFeedbackAction
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.ArabicStrings
 import com.example.ui.i18n.LocalAppStrings
+
+private const val MAX_TITLES = 5
 
 /** Opens Google's consent screen when it is needed. Stays composed behind the app lock, or the answer is lost. */
 @Composable
@@ -142,7 +145,13 @@ fun DriveBackupContent(
                 )
                 if (state.waiting > 0) Text(strings.driveWaiting(state.waiting), color = muted)
                 if (state.skipped > 0) Text(strings.driveTooLarge(state.skipped), color = MaterialTheme.colorScheme.error)
-                if (state.conflicts > 0) Text(strings.driveConflicts(state.conflicts), color = MaterialTheme.colorScheme.error)
+                if (state.conflicts > 0) {
+                    Text(strings.driveConflicts(state.conflicts), color = MaterialTheme.colorScheme.error)
+                    // Which ones, as the way out is up to the user.
+                    state.conflictTitles.take(MAX_TITLES).forEach { Text("• $it", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    Text(strings.driveConflictHint, style = MaterialTheme.typography.bodySmall, color = muted)
+                }
+                if (state.notLinked > 0) Text(strings.driveNotLinked(state.notLinked), color = muted)
                 if (state.gone > 0) Text(strings.driveGone(state.gone), color = muted)
                 if (state.running) Busy(strings.driveBackingUp)
                 Problem(state, strings) { tap(); onGrantPermission() }

@@ -871,7 +871,8 @@ fun SettingsAndCloudScreen(
                 }
             }
             is CloudUiState.Success -> {
-                val projects = cloudProjectsState.data
+                // One that is about to be deleted is gone for the user.
+                val projects = cloudProjectsState.data.filter { it.id !in driveBackup?.deleting.orEmpty() }
                 if (projects.isEmpty()) {
                     item {
                         Card(

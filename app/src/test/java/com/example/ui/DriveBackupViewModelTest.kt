@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.cloud.CloudDocuments
@@ -17,7 +18,10 @@ import com.example.data.PdfDocumentEntity
 import com.example.data.PdfRepository
 import com.example.drive.DriveAccount
 import com.example.drive.DriveAccountMissingException
+import com.example.drive.BackupState
 import com.example.drive.DriveBackupEngine
+import com.example.drive.DriveBackupEntity
+import com.example.drive.unlinkedKey
 import com.example.drive.DriveChecksumException
 import com.example.drive.DrivePermissionException
 import com.example.drive.DriveProblem
@@ -36,6 +40,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,6 +80,7 @@ class DriveBackupViewModelTest {
     private val projects = MutableStateFlow<List<CloudPdfProject>>(emptyList())
     private val wifi = MutableStateFlow(true)
     private val models = ViewModelStore()
+    private val viewModels = mutableSetOf<DriveBackupViewModel>()
     private val store = FakeProjectStore()
     private var projectsFlow: Flow<List<CloudPdfProject>>? = null
     private var granted = true
@@ -100,8 +107,11 @@ class DriveBackupViewModelTest {
 
     @After
     fun tearDown() {
+        val running = viewModels.map { it.viewModelScope.coroutineContext.job } + scope.coroutineContext.job
         models.clear()
         scope.cancel()
+        // The main dispatcher must not be taken away under them.
+        runBlocking { withTimeout(10_000) { running.joinAll() } }
         database.close()
         Dispatchers.resetMain()
     }
@@ -115,7 +125,7 @@ class DriveBackupViewModelTest {
                 authorizer, work, projectsFlow ?: projects, wifi, projectsTimeoutMs = 500
             ) as T
         }
-        return ViewModelProvider(models, factory)[key, DriveBackupViewModel::class.java]
+        return ViewModelProvider(models, factory)[key, DriveBackupViewModel::class.java].also { viewModels += it }
     }
 
     private fun DriveBackupViewModel.await(what: (DriveBackupUiState) -> Boolean): DriveBackupUiState =
@@ -188,7 +198,8 @@ class DriveBackupViewModelTest {
             drive.put(id, "%PDF1 $id")
             DriveRestorer(context, repository, { drive }, { account }).restore(account, project(id))
         }
-        val done = vm.await { it.total == 2 }
+        // The document and its row arrive one after the other.
+        val done = vm.await { it.total == 2 && it.backedUp == 2 }
         assertEquals(2, done.backedUp)
         assertTrue(done.everythingBackedUp)
 
@@ -330,9 +341,80 @@ class DriveBackupViewModelTest {
         assertFalse(state.everythingBackedUp)
 
         addDocument("p9", claimedBy = "bob") // Another user's.
-        addDocument("p8") // Not among this user's projects.
         addDocument(null)
         assertEquals(4, vm.await { it.total >= 4 }.total)
+    }
+
+    @Test
+    fun documentsOutsideTheAccount_haveTheirOwnLine_andPreventSynced() = runBlocking {
+        prefs.setDriveBackupEnabled("alice", true)
+        projects.value = listOf(project("p1"))
+        addDocument("p1", claimedBy = "alice")
+        engine.runOnce()
+        val vm = viewModel()
+        vm.await { it.everythingBackedUp }
+        addDocument("p8") // Its project no longer exists.
+        val state = vm.await { it.notLinked == 1 }
+        assertEquals(0, state.waiting)
+        assertFalse(state.everythingBackedUp)
+
+        // One that is known to be another user's is none of this user's business.
+        val bobs = addDocument(null)
+        database.driveBackupDao().upsert(
+            DriveBackupEntity("bob", unlinkedKey(bobs), bobs, null, null, null, null, BackupState.UNLINKED)
+        )
+        val last = addDocument(null)
+        assertEquals(3, vm.await { it.total >= 3 }.total)
+        assertTrue(last > bobs)
+    }
+
+    @Test
+    fun aConflict_isNamed_andDeletingTheCopyOffersTheVersionFromDrive() = runBlocking {
+        prefs.setDriveBackupEnabled("alice", true)
+        projects.value = listOf(project("p1"))
+        store.projects["alice" to "p1"] = "IMPORTED"
+        val id = addDocument("p1", claimedBy = "alice")
+        engine.runOnce()
+        drive.files.clear()
+        drive.put("p1", "%PDF2 newer")
+        engine.runOnce()
+        val vm = viewModel()
+        assertEquals(listOf("t"), vm.await { it.conflicts == 1 }.conflictTitles)
+
+        CloudDocuments(repository, database.pdfDao(), database.driveBackupDao(), prefs, store)
+            .deleteDocument("alice", repository.getDocumentById(id)!!)
+        vm.await { it.notOnPhone == 1 && it.restorable == 1 && it.conflicts == 0 }
+        vm.openProject(project("p1"))
+        vm.await { it.activity == null && it.notOnPhone == 0 }
+        assertEquals("%PDF2 newer", File(work.takeOpenDocument()!!.uriString).readText())
+    }
+
+    @Test
+    fun aProjectThatIsBeingDeleted_isNotOfferedForRestore() = runBlocking {
+        drive.put("p1", "%PDF1 x")
+        projects.value = listOf(project("p1"), project("p2"))
+        for (state in listOf(BackupState.DELETE, BackupState.DELETE_DOCUMENT)) {
+            database.driveBackupDao().queueDeletion("alice", "p1", state)
+            val vm = viewModel(state.name)
+            assertEquals(setOf("p1"), vm.await { it.notOnPhone == 1 }.deleting)
+            vm.restoreAll()
+            assertEquals(DriveMessage.NOTHING_TO_RESTORE, vm.await { it.activity == null && it.message != null }.message)
+            work.show(null)
+        }
+        assertTrue(database.pdfDao().getLocalDocuments().isEmpty())
+    }
+
+    @Test
+    fun aScansTextRewrittenOffline_isCounted_andTheScanIsStillMissing() = runBlocking {
+        prefs.setDriveBackupEnabled("alice", true)
+        projects.value = listOf(project("p1").copy(sourceType = "SCANNED"))
+        val id = addDocument("p1", type = "CREATED", body = "my text")
+        database.driveBackupDao().upsert(
+            DriveBackupEntity("alice", unlinkedKey(id), id, null, null, null, null, BackupState.UNLINKED)
+        )
+        val state = viewModel().await { it.total == 1 && it.notOnPhone == 1 }
+        assertEquals(1, state.waiting)
+        assertFalse(state.everythingBackedUp)
     }
 
     @Test

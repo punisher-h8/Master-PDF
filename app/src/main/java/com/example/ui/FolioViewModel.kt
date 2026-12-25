@@ -913,7 +913,7 @@ class FolioViewModel(
     fun deleteCloudProject(projectId: String) {
         viewModelScope.launch {
             val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return@launch
-            cloudDocuments.deleteProject(uid, projectId)
+            deletion { cloudDocuments.deleteProject(uid, projectId) }
         }
     }
 
@@ -969,7 +969,19 @@ class FolioViewModel(
 
     fun deleteDocument(doc: PdfDocumentEntity) {
         viewModelScope.launch {
-            cloudDocuments.deleteDocument(currentUserId?.takeIf { it.isNotBlank() }, doc)
+            deletion { cloudDocuments.deleteDocument(currentUserId?.takeIf { it.isNotBlank() }, doc) }
+        }
+    }
+
+    /** What was not deleted is still there to be deleted again. That is no reason to end the app. */
+    private suspend fun deletion(delete: suspend () -> Unit) {
+        try {
+            delete()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FolioVM", "Not deleted: ${e.javaClass.simpleName}")
+            _snackbarMessage.value = tr("This could not be deleted.", "تعذّر الحذف.")
         }
     }
 

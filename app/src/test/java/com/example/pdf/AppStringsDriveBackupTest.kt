@@ -22,7 +22,8 @@ class AppStringsDriveBackupTest {
         s.driveNeedsPermission, s.driveGrantPermission, s.driveFull, s.driveNoWifi, s.driveUnreachable,
         s.driveSomeFailed, s.driveRestoreAll, s.driveRestoring, s.driveBadge, s.cloudInfoSynced, s.cloudInfoOnlyHint,
         s.driveBackedUp(3, 8), s.driveLastBackup("today"), s.driveWaiting(3), s.driveTooLarge(3), s.driveRestored(3, 8),
-        s.driveNotOnPhone(3), s.driveConflicts(3), s.driveGone(3), s.driveRestoreFromDrive
+        s.driveNotOnPhone(3), s.driveConflicts(3), s.driveGone(3), s.driveRestoreFromDrive,
+        s.driveConflictHint, s.driveNotLinked(3)
     ) + DriveMessage.entries.map { it.text(s) }
 
     @Test
@@ -47,6 +48,10 @@ class AppStringsDriveBackupTest {
         assertEquals("Restore from Google Drive", EnglishStrings.driveRestoreFromDrive)
         assertEquals("استعادة من Google Drive", ArabicStrings.driveRestoreFromDrive)
         assertTrue(ArabicStrings.driveConflicts(3).startsWith("توجد نسخة مختلفة في Drive"))
+        assertEquals("Delete the copy on this phone to get the one from Drive", EnglishStrings.driveConflictHint)
+        assertEquals("احذف النسخة الموجودة على هذا الهاتف لتستعيد نسخة Drive", ArabicStrings.driveConflictHint)
+        assertEquals("Not linked to your account, not backed up: 3", EnglishStrings.driveNotLinked(3))
+        assertEquals("غير مرتبطة بحسابك ولم تُحفظ: 3", ArabicStrings.driveNotLinked(3))
         assertEquals("Restored 1 of 2", EnglishStrings.driveRestored(1, 2))
         assertEquals("استُعيد 1 من 2", ArabicStrings.driveRestored(1, 2))
     }

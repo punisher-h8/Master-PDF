@@ -54,6 +54,8 @@ sealed interface AppStrings {
     fun driveNotOnPhone(count: Int): String
     fun driveConflicts(count: Int): String
     fun driveGone(count: Int): String
+    val driveConflictHint: String
+    fun driveNotLinked(count: Int): String
     val driveBadge: String
     val cloudInfoSynced: String
     val cloudInfoOnlyHint: String
@@ -1046,6 +1048,8 @@ object EnglishStrings : AppStrings {
     override fun driveNotOnPhone(count: Int) = "$count documents are not on this phone"
     override fun driveConflicts(count: Int) = "A different version is in Drive: $count"
     override fun driveGone(count: Int) = "Deleted from your account on another device, not backed up: $count"
+    override val driveConflictHint = "Delete the copy on this phone to get the one from Drive"
+    override fun driveNotLinked(count: Int) = "Not linked to your account, not backed up: $count"
     override val driveBadge = "Backed up to Google Drive"
     override val cloudInfoSynced = "Info synced"
     override val cloudInfoOnlyHint = "Only settings and document details are synced. PDF files are not backed up while the Google Drive backup is off."
@@ -1484,6 +1488,8 @@ object ArabicStrings : AppStrings {
     override fun driveNotOnPhone(count: Int) = "$count من مستنداتك غير موجودة على هذا الهاتف"
     override fun driveConflicts(count: Int) = "توجد نسخة مختلفة في Drive: $count"
     override fun driveGone(count: Int) = "حُذفت من حسابك على جهاز آخر ولا تُنسخ احتياطيًا: $count"
+    override val driveConflictHint = "احذف النسخة الموجودة على هذا الهاتف لتستعيد نسخة Drive"
+    override fun driveNotLinked(count: Int) = "غير مرتبطة بحسابك ولم تُحفظ: $count"
     override val driveBadge = "محفوظ في Google Drive"
     override val cloudInfoSynced = "البيانات متزامنة"
     override val cloudInfoOnlyHint = "تتم مزامنة الإعدادات وبيانات المستندات فقط. لا تُنسخ ملفات PDF احتياطيًا ما دام النسخ إلى Google Drive متوقفًا."
