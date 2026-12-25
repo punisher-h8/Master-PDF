@@ -326,6 +326,8 @@ public partial class FileStore
         }
     }
 
+    internal static bool IsStaging(string path) => path.EndsWith(StagingExtension, StringComparison.OrdinalIgnoreCase);
+
     internal static string StagingPath(string folder) =>
         Path.Combine(folder, $".{Guid.NewGuid():N}{StagingExtension}");
 
