@@ -593,6 +593,31 @@ sealed interface AppStrings {
         EnglishStrings -> "Text sharpness applies to the saved page only, not the live preview."
     }
 
+    fun scanCropBtn(): String = when (this) {
+        ArabicStrings -> "قص"
+        EnglishStrings -> "Crop"
+    }
+
+    fun scanCropHint(): String = when (this) {
+        ArabicStrings -> "اسحب الزوايا الأربع إلى حواف الورقة"
+        EnglishStrings -> "Drag the four corners to the edges of the page"
+    }
+
+    fun scanCropAuto(): String = when (this) {
+        ArabicStrings -> "تلقائي"
+        EnglishStrings -> "Auto"
+    }
+
+    fun scanCropReset(): String = when (this) {
+        ArabicStrings -> "إعادة الضبط"
+        EnglishStrings -> "Reset"
+    }
+
+    fun scanCropApply(): String = when (this) {
+        ArabicStrings -> "تطبيق"
+        EnglishStrings -> "Apply"
+    }
+
     fun scanFinishTitle(): String = when (this) {
         ArabicStrings -> "إنهاء المسح"
         EnglishStrings -> "Finish scan"

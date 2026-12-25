@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -91,7 +94,7 @@ import java.util.UUID
 private val SCAN_FILTER_CHIPS: List<ScanFilterMode> = listOf(ScanFilterMode.CLEAN, ScanFilterMode.CLEAN_GRAY)
     .let { first -> first + (ScanFilterMode.entries - first.toSet()) }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DocumentScannerScreen(
     isBusy: Boolean,
@@ -118,6 +121,8 @@ fun DocumentScannerScreen(
     var cameraDeniedBanner by remember { mutableStateOf(false) }
     val importScope = rememberCoroutineScope()
     var importingCount by remember { mutableIntStateOf(0) }
+    // The page whose crop dialog is open. A single new photo opens it by itself.
+    var cropPageId by remember { mutableStateOf<String?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -142,6 +147,7 @@ fun DocumentScannerScreen(
                     )
                     scannedPages = scannedPages + newItem
                     activePageIndex = scannedPages.lastIndex
+                    if (cropPageId == null) cropPageId = newItem.id
                 } finally {
                     importingCount--
                 }
@@ -188,6 +194,7 @@ fun DocumentScannerScreen(
                     }
                     scannedPages = scannedPages + added
                     activePageIndex = scannedPages.lastIndex
+                    if (cropPageId == null) cropPageId = added.singleOrNull()?.id
                 } finally {
                     importingCount--
                 }
@@ -383,14 +390,15 @@ fun DocumentScannerScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(
+                            // Wraps: the label and five buttons do not fit one line on a narrow phone.
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.align(Alignment.CenterVertically)
                                 ) {
                                     Text(
                                         text = "${strings.onPageLabel} ${safeActiveIndex + 1} / ${scannedPages.size}",
@@ -415,6 +423,14 @@ fun DocumentScannerScreen(
                                             imageVector = Icons.AutoMirrored.Filled.RotateRight,
                                             contentDescription = strings.scannerRotate
                                         )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            cropPageId = activePage.id
+                                        },
+                                        modifier = Modifier.testTag("scanner_crop_button")
+                                    ) {
+                                        Icon(Icons.Default.Crop, contentDescription = strings.scanCropBtn())
                                     }
                                     IconButton(
                                         enabled = safeActiveIndex > 0,
@@ -674,6 +690,17 @@ fun DocumentScannerScreen(
                 }
             }
         }
+    }
+
+    scannedPages.firstOrNull { it.id == cropPageId }?.let { page ->
+        CropPageDialog(
+            item = page,
+            onApply = { quad ->
+                scannedPages = scannedPages.map { if (it.id == page.id) it.copy(crop = quad) else it }
+                cropPageId = null
+            },
+            onDismiss = { cropPageId = null }
+        )
     }
 
     if (showFinishSheet) {

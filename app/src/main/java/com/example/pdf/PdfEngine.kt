@@ -34,6 +34,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import com.example.data.CropQuad
 import com.example.data.EditablePageSpec
 import com.example.data.ExportImageFormat
 import com.example.data.ImageFitMode
@@ -936,24 +937,36 @@ object PdfEngine {
     private const val DEFAULT_SHARPEN_MAX_AMOUNT = 1.2f
     private const val SHARPEN_RADIUS_PX = 2
 
+    /**
+     * The one page pipeline of the export and the preview: [crop] first, then the rotation, then
+     * the filter. A null or unusable [crop] keeps the whole image. The caller owns [source];
+     * [recycleSourceAfterCrop] lets this function free it as soon as a cropped copy replaces it,
+     * so that a cropped page never needs one more full-size bitmap than an uncropped one.
+     */
     internal fun processScannedBitmap(
         source: Bitmap,
         rotationDegrees: Int,
         filterMode: ScanFilterMode,
         filterIntensityPercent: Int,
-        sharpenPercent: Int
+        sharpenPercent: Int,
+        crop: CropQuad? = null,
+        recycleSourceAfterCrop: Boolean = false
     ): Bitmap {
+        val cropped = if (crop != null && crop.isUsable()) warpToQuad(source, crop) else source
+        if (cropped !== source && recycleSourceAfterCrop) source.recycle()
         val rotated = if (rotationDegrees % 360 != 0) {
             val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+            Bitmap.createBitmap(cropped, 0, 0, cropped.width, cropped.height, matrix, true)
         } else {
-            source
+            cropped
         }
+        // The warped copy is ours; without a rotation it lives on as `rotated` (freed below).
+        if (cropped !== source && cropped !== rotated) cropped.recycle()
         val isClean = filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY
         // The clean filters need no drawn copy: they read `rotated` and write one result (see
         // processCleanStage for the bitmap count) and apply the intensity blend themselves.
         var output = if (isClean) {
-            processCleanStage(source, rotated, filterMode == ScanFilterMode.CLEAN, filterIntensityPercent)
+            processCleanStage(cropped, rotated, filterMode == ScanFilterMode.CLEAN, filterIntensityPercent)
         } else {
             Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
         }
@@ -1121,7 +1134,8 @@ object PdfEngine {
         for (item in pages) {
             val raw = decodeSampledBitmap(context, item.uri, 1650, 2250) ?: continue
             val processed = processScannedBitmap(
-                raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent
+                raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent,
+                item.crop, recycleSourceAfterCrop = true
             )
             raw.recycle()
             try {
@@ -1707,10 +1721,9 @@ object PdfEngine {
      */
     fun renderScanPreview(context: Context, item: ScannedPageItem, maxSide: Int = 1400): Bitmap? {
         val raw = decodePreviewSource(context, item.uri, maxSide) ?: return null
-        // Task 4 (crop): apply the page's quad to `raw` here, before processScannedBitmap, exactly
-        // as the export path (forEachProcessedScanPage) will.
         val processed = processScannedBitmap(
-            raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent
+            raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent,
+            item.crop, recycleSourceAfterCrop = true
         )
         if (processed !== raw) raw.recycle()
         return processed

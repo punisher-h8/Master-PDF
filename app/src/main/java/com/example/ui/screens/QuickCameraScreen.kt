@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -131,6 +132,8 @@ fun QuickCameraScreen(
     var cameraDeniedBanner by remember { mutableStateOf(false) }
     val importScope = rememberCoroutineScope()
     var importingCount by remember { mutableIntStateOf(0) }
+    // The page whose crop dialog is open. A single new photo opens it by itself.
+    var cropPageId by remember { mutableStateOf<String?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -155,6 +158,7 @@ fun QuickCameraScreen(
                     )
                     capturedPages = capturedPages + newShot
                     activeIndex = capturedPages.lastIndex
+                    if (cropPageId == null) cropPageId = newShot.id
                 } finally {
                     importingCount--
                 }
@@ -201,6 +205,7 @@ fun QuickCameraScreen(
                     }
                     capturedPages = capturedPages + added
                     activeIndex = capturedPages.lastIndex
+                    if (cropPageId == null) cropPageId = added.singleOrNull()?.id
                 } finally {
                     importingCount--
                 }
@@ -400,6 +405,15 @@ fun QuickCameraScreen(
                                         imageVector = Icons.AutoMirrored.Filled.RotateRight,
                                         contentDescription = strings.scannerRotate
                                     )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        playToggle()
+                                        cropPageId = activePage.id
+                                    },
+                                    modifier = Modifier.testTag("camera_crop_button")
+                                ) {
+                                    Icon(Icons.Default.Crop, contentDescription = strings.scanCropBtn())
                                 }
                                 IconButton(
                                     onClick = {
@@ -661,6 +675,17 @@ fun QuickCameraScreen(
                 }
             }
         }
+    }
+
+    capturedPages.firstOrNull { it.id == cropPageId }?.let { page ->
+        CropPageDialog(
+            item = page,
+            onApply = { quad ->
+                capturedPages = capturedPages.map { if (it.id == page.id) it.copy(crop = quad) else it }
+                cropPageId = null
+            },
+            onDismiss = { cropPageId = null }
+        )
     }
 
     if (showFinishSheet) {

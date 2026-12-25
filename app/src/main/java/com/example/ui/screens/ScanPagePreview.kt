@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import com.example.data.CropQuad
 import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
 import com.example.pdf.PdfEngine
@@ -33,18 +34,19 @@ private data class PreviewKey(
     val rotationDegrees: Int,
     val filterMode: ScanFilterMode,
     val intensityPercent: Int,
-    val sharpenPercent: Int
-    // Task 4 adds the crop quad here.
+    val sharpenPercent: Int,
+    val crop: CropQuad?
 )
 
-/** Same page, rotation and filter: only the intensity or sharpness differ. */
+/** Same page, crop, rotation and filter: only the intensity or sharpness differ. */
 private fun PreviewKey.sameLook(other: PreviewKey) =
     uriString == other.uriString &&
         rotationDegrees == other.rotationDegrees &&
-        filterMode == other.filterMode
+        filterMode == other.filterMode &&
+        crop == other.crop
 
 private fun ScannedPageItem.previewKey() = PreviewKey(
-    uri.toString(), rotationDegrees, filterMode, filterIntensityPercent, sharpenPercent
+    uri.toString(), rotationDegrees, filterMode, filterIntensityPercent, sharpenPercent, crop
 )
 
 /**
@@ -69,7 +71,7 @@ fun ScanPagePreview(
     var shown by remember { mutableStateOf<Pair<PreviewKey, ImageBitmap>?>(null) }
 
     LaunchedEffect(key) {
-        // A new page, rotation or filter renders at once; slider drags on the page that is
+        // A new page, crop, rotation or filter renders at once; slider drags on the page that is
         // already shown are debounced.
         if (shown?.first?.sameLook(key) == true) delay(PREVIEW_DEBOUNCE_MS)
         val bitmap = withContext(Dispatchers.Default) {
@@ -85,7 +87,7 @@ fun ScanPagePreview(
 
     val current = shown
     // Intensity and sharpness drags keep the previous result until the new one is ready; a new
-    // page, rotation or filter shows the placeholder instead of a stale, wrong-looking image.
+    // page, crop, rotation or filter shows the placeholder instead of a stale, wrong-looking image.
     val usable = current != null && current.first.sameLook(key)
     if (usable) {
         Image(

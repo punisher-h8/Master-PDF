@@ -1,0 +1,190 @@
+package com.example.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.net.Uri
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.AppLanguage
+import com.example.data.AppearanceSettings
+import com.example.data.CropPoint
+import com.example.data.CropQuad
+import com.example.data.ScannedPageItem
+import com.example.pdf.PdfEngine
+import com.example.pdf.suggestQuad
+import com.example.ui.i18n.ArabicStrings
+import com.example.ui.screens.CropPageDialog
+import com.example.ui.theme.MasterPdfTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.FileOutputStream
+
+/** Shown in Arabic (right to left) on purpose: the corners are geometric and must not mirror. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class CropPageDialogTest {
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val applied = mutableListOf<CropQuad?>()
+    private var dismissed = 0
+    private val square = CropQuad(
+        CropPoint(0.2f, 0.2f), CropPoint(0.8f, 0.2f), CropPoint(0.8f, 0.8f), CropPoint(0.2f, 0.8f)
+    )
+
+    /** A bright page, off centre, on a dark table. */
+    private fun photo(): Bitmap {
+        val bmp = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(50, 50, 50))
+        canvas.drawRect(30f, 60f, 240f, 360f, Paint().apply { color = Color.rgb(230, 230, 230) })
+        return bmp
+    }
+
+    private fun show(crop: CropQuad?) {
+        val file = File(context.cacheDir, "crop_dialog.png")
+        FileOutputStream(file).use { photo().compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val item = ScannedPageItem("p", Uri.fromFile(file), crop = crop)
+        compose.setContent {
+            MasterPdfTheme(settings = AppearanceSettings(language = AppLanguage.AR)) {
+                CropPageDialog(item, onApply = { applied += it }, onDismiss = { dismissed++ })
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("crop_handle_tl").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun image(): Rect = compose.onNodeWithTag("crop_image").fetchSemanticsNode().boundsInRoot
+    private fun centre(tag: String): Offset =
+        compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center
+
+    private fun drag(tag: String, first: Offset, second: Offset = Offset.Zero) {
+        compose.onNodeWithTag(tag).performTouchInput {
+            down(center)
+            moveBy(first)
+            moveBy(second)
+            up()
+        }
+        compose.waitForIdle()
+    }
+
+    private fun apply(): CropQuad? {
+        compose.onNodeWithTag("crop_apply").assertIsEnabled().performClick()
+        return applied.last()
+    }
+
+    private fun assertPoint(x: Float, y: Float, actual: CropPoint) {
+        assertEquals(x, actual.x, 0.01f)
+        assertEquals(y, actual.y, 0.01f)
+    }
+
+    @Test
+    fun fourHandles_sitOnTheirCorners_andAreFingerSized() {
+        show(square)
+        val r = image()
+        assertEquals("not distorted", 300f / 400f, r.width / r.height, 0.01f)
+        for ((tag, p) in listOf(
+            "crop_handle_tl" to square.topLeft, "crop_handle_tr" to square.topRight,
+            "crop_handle_br" to square.bottomRight, "crop_handle_bl" to square.bottomLeft
+        )) {
+            compose.onNodeWithTag(tag).assertIsDisplayed()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            assertEquals(tag, r.left + p.x * r.width, centre(tag).x, 1.5f)
+            assertEquals(tag, r.top + p.y * r.height, centre(tag).y, 1.5f)
+        }
+        compose.onNodeWithText(ArabicStrings.scanCropHint()).assertIsDisplayed()
+        for (tag in listOf("crop_auto", "crop_reset", "crop_apply")) compose.onNodeWithTag(tag).assertIsDisplayed()
+    }
+
+    @Test
+    fun applyingUntouched_returnsTheInitialQuad() {
+        show(square)
+        assertEquals(square, apply())
+    }
+
+    @Test
+    fun withoutACrop_itOpensWithTheSuggestion() {
+        show(null)
+        val suggestion = PdfEngine.suggestQuad(photo())
+        assertTrue(suggestion != CropQuad.full().inset(0.03f))
+        assertEquals(suggestion, apply())
+    }
+
+    @Test
+    fun dragging_movesTheCornerInImageCoordinates() {
+        show(square)
+        val r = image()
+        drag("crop_handle_tl", Offset(20f, 0f), Offset(10f, 15f))
+        val q = apply()!!
+        assertPoint(0.2f + 30f / r.width, 0.2f + 15f / r.height, q.topLeft)
+        assertEquals(square.copy(topLeft = q.topLeft), q)
+    }
+
+    @Test
+    fun dragging_stopsAtTheImageEdge_andComesBackWithTheFinger() {
+        show(square)
+        val r = image()
+        val out = Offset(-r.width * 0.5f, -r.height * 0.5f)
+        drag("crop_handle_tl", out)
+        assertPoint(0f, 0f, apply()!!.topLeft)
+        drag("crop_handle_tl", out, -out) // the finger returns to where it started
+        assertPoint(0f, 0f, apply()!!.topLeft)
+        drag("crop_handle_br", -out, out)
+        assertPoint(0.8f, 0.8f, apply()!!.bottomRight)
+    }
+
+    @Test
+    fun crossedCorners_disableApply() {
+        show(square)
+        val r = image()
+        drag("crop_handle_tl", Offset(r.width * 0.5f, 0f))
+        drag("crop_handle_tr", Offset(-r.width * 0.5f, 0f))
+        compose.onNodeWithTag("crop_apply").assertIsNotEnabled()
+        compose.onNodeWithTag("crop_reset").performClick()
+        compose.onNodeWithTag("crop_apply").assertIsEnabled()
+    }
+
+    @Test
+    fun reset_meansNoCrop_andAutoSuggestsAgain() {
+        show(square)
+        compose.onNodeWithTag("crop_reset").performClick()
+        assertEquals(null, apply())
+        compose.onNodeWithTag("crop_auto").performClick()
+        assertEquals(PdfEngine.suggestQuad(photo()), apply())
+    }
+
+    @Test
+    fun cancel_changesNothing() {
+        show(square)
+        compose.onNodeWithText(ArabicStrings.cancel).performClick()
+        assertEquals(1, dismissed)
+        assertTrue(applied.isEmpty())
+    }
+}

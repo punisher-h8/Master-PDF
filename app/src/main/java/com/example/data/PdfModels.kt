@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.net.Uri
+import kotlin.math.hypot
 
 enum class PdfSourceType(val label: String) {
     IMPORTED("Imported"),
@@ -62,6 +63,67 @@ enum class ExportImageFormat(val label: String, val mimeType: String, val extens
     JPEG("JPEG (Compact)", "image/jpeg", "jpg")
 }
 
+/** A point of an image, as fractions (0..1) of its width and height. */
+data class CropPoint(val x: Float, val y: Float)
+
+/**
+ * The four corners of a page inside its photo, normalised to the UPRIGHT image (before
+ * [ScannedPageItem.rotationDegrees]). The names are geometric and never mirror in RTL.
+ */
+data class CropQuad(
+    val topLeft: CropPoint,
+    val topRight: CropPoint,
+    val bottomRight: CropPoint,
+    val bottomLeft: CropPoint
+) {
+    private val corners get() = listOf(topLeft, topRight, bottomRight, bottomLeft)
+
+    /** Signed area as a fraction of the image (positive when the corners run clockwise). */
+    internal fun area(): Float {
+        val c = corners
+        return c.indices.sumOf { i ->
+            val a = c[i]
+            val b = c[(i + 1) % 4]
+            (a.x * b.y - b.x * a.y).toDouble()
+        }.toFloat() / 2f
+    }
+
+    /**
+     * True when the page can be cut out: inside the image, convex and clockwise (so neither
+     * self-intersecting nor mirrored), at least 5 % of the image, no edge under 3 % of its side.
+     */
+    fun isUsable(): Boolean {
+        val c = corners
+        if (c.any { it.x !in 0f..1f || it.y !in 0f..1f }) return false
+        for (i in 0..3) {
+            val a = c[i]
+            val b = c[(i + 1) % 4]
+            val next = c[(i + 2) % 4]
+            if (hypot(b.x - a.x, b.y - a.y) < MIN_EDGE) return false
+            // Four strict turns the same way = convex, no crossing, no three corners in a line.
+            val turn = (b.x - a.x) * (next.y - b.y) - (b.y - a.y) * (next.x - b.x)
+            if (turn <= MIN_TURN) return false
+        }
+        return area() >= MIN_AREA
+    }
+
+    /** Every corner moved towards the centre; [fraction] of the side for the full quad. */
+    fun inset(fraction: Float): CropQuad {
+        val cx = corners.map { it.x }.average().toFloat()
+        val cy = corners.map { it.y }.average().toFloat()
+        fun move(p: CropPoint) = CropPoint(p.x + (cx - p.x) * 2 * fraction, p.y + (cy - p.y) * 2 * fraction)
+        return CropQuad(move(topLeft), move(topRight), move(bottomRight), move(bottomLeft))
+    }
+
+    companion object {
+        private const val MIN_AREA = 0.05f
+        private const val MIN_EDGE = 0.03f
+        private const val MIN_TURN = 1e-4f
+
+        fun full() = CropQuad(CropPoint(0f, 0f), CropPoint(1f, 0f), CropPoint(1f, 1f), CropPoint(0f, 1f))
+    }
+}
+
 data class ScannedPageItem(
     val id: String,
     val uri: Uri,
@@ -70,7 +132,9 @@ data class ScannedPageItem(
     // 0..100: how strongly the active filter is applied (100 = full filter, 0 = unfiltered).
     val filterIntensityPercent: Int = 100,
     // 0..100: text-sharpness amount applied on top of the filter (0 = no sharpening).
-    val sharpenPercent: Int = 0
+    val sharpenPercent: Int = 0,
+    // Applied first, before the rotation and the filter. Null = the whole image.
+    val crop: CropQuad? = null
 )
 
 data class EditablePageSpec(
