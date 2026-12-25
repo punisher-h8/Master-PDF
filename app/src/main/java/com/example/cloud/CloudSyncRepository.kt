@@ -59,7 +59,7 @@ class CloudSyncRepository(
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
                     if (toLog != null && auth.currentUser?.uid == userId) {
-                        handleFirestoreError(toLog, OperationType.GET, docRef.path)
+                        handleFirestoreError(toLog, OperationType.GET)
                     }
                     throw error
                 }
@@ -72,7 +72,6 @@ class CloudSyncRepository(
         email: String?,
         settings: AppearanceSettings
     ): Result<Unit> {
-        val path = "users/$userId"
         return try {
             val uid = requireMatchingUid(userId)
             val safeName = displayName.trim().ifBlank { "Master PDF User" }.take(80)
@@ -106,7 +105,7 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
+            handleFirestoreError(e, OperationType.WRITE)
             Result.failure(e)
         }
     }
@@ -127,7 +126,7 @@ class CloudSyncRepository(
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
                     if (toLog != null && auth.currentUser?.uid == userId) {
-                        handleFirestoreError(toLog, OperationType.LIST, colRef.path)
+                        handleFirestoreError(toLog, OperationType.LIST)
                     }
                     throw error
                 }
@@ -152,7 +151,6 @@ class CloudSyncRepository(
     ): Result<String> {
         val projectId = existingProjectId?.takeIf { it.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$")) }
             ?: "proj_${UUID.randomUUID().toString().replace("-", "")}"
-        val path = "users/$userId/projects/$projectId"
         return try {
             val uid = requireMatchingUid(userId)
             val safeTitle = title.trim().ifBlank { "Untitled PDF" }.take(140)
@@ -207,13 +205,12 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
+            handleFirestoreError(e, OperationType.WRITE)
             Result.failure(e)
         }
     }
 
     suspend fun updateProjectFavorite(userId: String, projectId: String, favorite: Boolean): Result<Unit> {
-        val path = "users/$userId/projects/$projectId"
         return try {
             val uid = requireMatchingUid(userId)
             db.collection("users").document(uid).collection("projects").document(projectId)
@@ -227,13 +224,12 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.UPDATE)
             Result.failure(e)
         }
     }
 
     suspend fun updateProjectTitle(userId: String, projectId: String, title: String): Result<Unit> {
-        val path = "users/$userId/projects/$projectId"
         return try {
             val uid = requireMatchingUid(userId)
             val safeTitle = title.trim().ifBlank { return Result.success(Unit) }.take(140)
@@ -248,13 +244,12 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.UPDATE)
             Result.failure(e)
         }
     }
 
     suspend fun updateProjectProgress(userId: String, projectId: String, lastReadPage: Int): Result<Unit> {
-        val path = "users/$userId/projects/$projectId"
         return try {
             val uid = requireMatchingUid(userId)
             db.collection("users").document(uid).collection("projects").document(projectId)
@@ -268,7 +263,7 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.UPDATE)
             Result.failure(e)
         }
     }
@@ -278,7 +273,6 @@ class CloudSyncRepository(
         projectId: String,
         strokesByPage: Map<Int, List<InkStroke>>
     ): Result<Unit> {
-        val path = "users/$userId/projects/$projectId"
         return try {
             val uid = requireMatchingUid(userId)
             val packed = strokesByPage.entries
@@ -299,7 +293,7 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
+            handleFirestoreError(e, OperationType.UPDATE)
             Result.failure(e)
         }
     }
@@ -310,7 +304,6 @@ class CloudSyncRepository(
             .get().await().takeIf { it.exists() }?.let { it.getString("sourceType") ?: PdfSourceType.CREATED.name }
 
     suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
-        val path = "users/$userId/projects/$projectId"
         return try {
             val uid = requireMatchingUid(userId)
             db.collection("users").document(uid).collection("projects").document(projectId)
@@ -319,7 +312,7 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.DELETE)
             Result.failure(e)
         }
     }
@@ -340,7 +333,7 @@ class CloudSyncRepository(
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
                     if (toLog != null && auth.currentUser?.uid == userId) {
-                        handleFirestoreError(toLog, OperationType.LIST, colRef.path)
+                        handleFirestoreError(toLog, OperationType.LIST)
                     }
                     throw error
                 }
@@ -358,7 +351,6 @@ class CloudSyncRepository(
     ): Result<String> {
         val safeProjId = projectId.takeIf { it.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$")) } ?: "local_doc"
         val bookmarkId = "bm_${safeProjId}_p$pageIndex".take(128)
-        val path = "users/$userId/bookmarks/$bookmarkId"
         return try {
             val uid = requireMatchingUid(userId)
             val safeTitle = projectTitle.trim().ifBlank { "PDF" }.take(140)
@@ -394,13 +386,12 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
+            handleFirestoreError(e, OperationType.WRITE)
             Result.failure(e)
         }
     }
 
     suspend fun deleteBookmark(userId: String, bookmarkId: String): Result<Unit> {
-        val path = "users/$userId/bookmarks/$bookmarkId"
         return try {
             val uid = requireMatchingUid(userId)
             db.collection("users").document(uid).collection("bookmarks").document(bookmarkId)
@@ -409,7 +400,7 @@ class CloudSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.DELETE)
             Result.failure(e)
         }
     }
