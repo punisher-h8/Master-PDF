@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- The one place for the version: the program file has it, and /v1/status reports it. -->
+    <Version>1.2.0</Version>
+  </PropertyGroup>
+</Project>

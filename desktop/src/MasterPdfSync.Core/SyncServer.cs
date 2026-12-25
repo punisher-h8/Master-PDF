@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -15,14 +16,16 @@ using Microsoft.Extensions.DependencyInjection;
 namespace MasterPdfSync.Core;
 
 /// <summary>What the endpoints work with.</summary>
-public record SyncServices(DeviceStore Devices, PairingService Pairing, FileStore Files, string PcName);
+public record SyncServices(DeviceStore Devices, PairingService Pairing, FileStore Files, string PcName)
+{
+    public ChangeFeed Changes { get; init; } = new(TimeProvider.System);
+}
 
 /// <summary>The HTTPS API the phones talk to. Nothing about a request is logged.</summary>
 public partial class SyncServer
 {
     private const int FirstPort = 53317;
     private const int LastPort = 53327;
-    private const string ApiVersion = "1.1.0";
     private const long MaxPairBytes = 16 * 1024;
     private const int MaxDeviceNameLength = 64;
     private const int MaxItemKeyLength = 200;
@@ -120,12 +123,15 @@ public partial class SyncServer
         });
         app.MapPost("/v1/pair", Handle(context => PairAsync(context, s)));
         app.MapGet("/v1/status", Authorized(s, (_, _) =>
-            Task.FromResult(Results.Json(new { pcName = s.PcName, version = ApiVersion }))));
+            Task.FromResult(Results.Json(new { pcName = s.PcName, version = ProductVersion.Current }))));
         app.MapPut("/v1/files/{kind}/{itemKey}", Authorized(s, (context, device) =>
             UploadAsync(context, device, s.Files)));
         app.MapGet("/v1/files", Authorized(s, (context, _) => Task.FromResult(List(context.Request, s.Files))));
         app.MapGet("/v1/files/{fileId}/content", Authorized(s, (context, _) =>
             Task.FromResult(Content((string)context.Request.RouteValues["fileId"]!, s.Files))));
+        var stopping = app.Lifetime.ApplicationStopping;
+        app.MapGet("/v1/changes", Authorized(s, (context, device) => ChangesAsync(context, device, s, stopping),
+            isSync: false));
         app.MapDelete("/v1/pair", Authorized(s, (_, device) =>
         {
             s.Devices.Remove(device.DeviceId);
@@ -197,7 +203,7 @@ public partial class SyncServer
     };
 
     private static RequestDelegate Authorized(SyncServices s,
-        Func<HttpContext, PairedDevice, Task<IResult>> handler) => Handle(context =>
+        Func<HttpContext, PairedDevice, Task<IResult>> handler, bool isSync = true) => Handle(context =>
     {
         const string scheme = "Bearer ";
         var header = context.Request.Headers.Authorization.ToString();
@@ -205,7 +211,7 @@ public partial class SyncServer
             ? s.Devices.FindByToken(header[scheme.Length..])
             : null;
         if (device is null) return Task.FromResult(Results.Unauthorized());
-        s.Devices.Touch(device.DeviceId);
+        if (isSync) s.Devices.Touch(device.DeviceId);
         return handler(context, device);
     });
 
@@ -285,6 +291,28 @@ public partial class SyncServer
         catch (Exception e) when (e is FormatException or DecoderFallbackException)
         {
             return null;
+        }
+    }
+
+    // Answered at once when the server stops, so that waiting phones do not hold that up.
+    private static async Task<IResult> ChangesAsync(HttpContext context, PairedDevice device, SyncServices s,
+        CancellationToken stopping)
+    {
+        long? since = long.TryParse(context.Request.Query["since"], NumberStyles.None, CultureInfo.InvariantCulture,
+            out var parsed) ? parsed : null;
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        void EndIfRevoked() => s.Changes.EndWaits(id => id == device.DeviceId && !s.Devices.IsPaired(id));
+        s.Devices.Changed += EndIfRevoked;
+        try
+        {
+            var waiting = s.Changes.WaitAsync(device.DeviceId, since, ended.Token);
+            EndIfRevoked(); // It may have been removed just before.
+            var version = await waiting.ConfigureAwait(false);
+            return s.Devices.IsPaired(device.DeviceId) ? Results.Json(new { version }) : Results.Unauthorized();
+        }
+        finally
+        {
+            s.Devices.Changed -= EndIfRevoked;
         }
     }
 

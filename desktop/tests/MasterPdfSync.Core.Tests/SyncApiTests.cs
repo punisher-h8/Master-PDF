@@ -165,6 +165,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         [
             new(HttpMethod.Get, "/v1/status"),
             new(HttpMethod.Get, "/v1/files?origin=pc"),
+            new(HttpMethod.Get, "/v1/changes"),
             Put(),
             new(HttpMethod.Get, "/v1/files/abc/content"),
             new(HttpMethod.Delete, "/v1/pair"),
@@ -190,7 +191,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         var status = await _client.GetFromJsonAsync<JsonElement>("/v1/status");
 
         Assert.Equal("TEST-PC", status.GetProperty("pcName").GetString());
-        Assert.Equal("1.1.0", status.GetProperty("version").GetString());
+        Assert.Equal("1.2.0", status.GetProperty("version").GetString());
         Assert.NotNull(Assert.Single(_devices.All()).LastSeen);
     }
 
