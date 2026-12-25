@@ -59,9 +59,12 @@ object PcSyncScheduler {
     }
 
     /** Also ends a pass in progress. */
-    fun cancelAll(context: Context) = guarded {
-        val manager = WorkManager.getInstance(context)
-        listOf(SOON, RUN, PERIODIC).forEach(manager::cancelUniqueWork)
+    fun cancelAll(context: Context) {
+        PcPassRunner.shared.cancel()
+        guarded {
+            val manager = WorkManager.getInstance(context)
+            listOf(SOON, RUN, PERIODIC).forEach(manager::cancelUniqueWork)
+        }
     }
 
     // The link is read from disk, so not on the caller's thread.

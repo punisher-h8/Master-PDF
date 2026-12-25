@@ -1,16 +1,28 @@
 package com.example.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.SystemClock
 import android.util.Log
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.data.AppPreferencesRepository
 import com.example.data.PcLink
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
@@ -36,17 +48,20 @@ fun interface PcChangesApi {
 }
 
 /**
- * While [run] runs, waits for the list of files on the paired PC to change and asks for a sync pass
+ * While [run] runs, waits for the list of files on the paired PC to change and has a sync pass run
  * when it does. It is run only while the app is in the foreground: cancelling it ends the request in
- * progress. It takes no lock that a pass needs.
+ * progress, but not a pass. It takes no lock that a pass needs.
  */
 class PcChangeWaiter internal constructor(
     private val links: Flow<PcLink?>,
     private val client: (PcLink, PcEndpoint) -> PcChangesApi,
     private val findEndpoint: suspend (PcLink) -> PcEndpoint?,
-    private val onLan: () -> Boolean,
-    private val onChanged: suspend () -> Unit,
+    /** The Wi-Fi or Ethernet network there is, or null, each time that changes. */
+    private val lan: Flow<Any?>,
+    /** Runs a pass, or waits for one, and says whether it reached the PC. */
+    private val onChanged: suspend () -> Boolean,
     private val onRevoked: suspend (deviceToken: String) -> Unit,
+    private val onBackground: () -> Unit,
     private val now: () -> Long
 ) {
     private val single = Mutex()
@@ -56,24 +71,40 @@ class PcChangeWaiter internal constructor(
     private var pairing: String? = null
     private var version: Long? = null
 
+    // The last search for the PC since it last answered. Kept here, as what a search finds restarts
+    // the wait.
+    private var searchedAt: Long? = null
+    private var searchedOn: Any? = null
+
     /** The pairings whose PC program does not have this, until the app starts again. */
     private val unsupported = mutableSetOf<String>()
 
     /** Runs until cancelled. A second call waits for the first to end. */
     suspend fun run() = single.withLock {
-        links.map { link -> link?.takeIf { it.isActive } }
-            // Another address is used at once; other changes leave the request waiting.
-            .distinctUntilChangedBy { link -> link?.let { listOf(it.deviceToken, it.lastHost, it.port) } }
-            .collectLatest { link ->
-                if (link?.deviceToken != pairing) {
-                    pairing = link?.deviceToken
-                    version = null
+        try {
+            links.map { link -> link?.takeIf { it.isActive } }
+                // Another address is used at once; other changes leave the request waiting.
+                .distinctUntilChangedBy { link -> link?.let { listOf(it.deviceToken, it.lastHost, it.port) } }
+                .collectLatest { link ->
+                    if (link?.deviceToken != pairing) {
+                        pairing = link?.deviceToken
+                        version = null
+                        searchedAt = null
+                    }
+                    if (link != null) {
+                        guarded {
+                            lan.distinctUntilChanged().collectLatest { network ->
+                                if (network != null) guarded { waitOn(link, network) }
+                            }
+                        }
+                    }
                 }
-                if (link != null) guarded { waitOn(link) }
-            }
+        } finally {
+            onBackground()
+        }
     }
 
-    private suspend fun waitOn(link: PcLink) {
+    private suspend fun waitOn(link: PcLink, network: Any) {
         var wait = FIRST_WAIT_MS
         var failed = false
         suspend fun backOff() {
@@ -82,13 +113,16 @@ class PcChangeWaiter internal constructor(
         }
 
         while (link.deviceToken !in unsupported) {
-            if (!onLan()) {
-                backOff()
-                continue
-            }
             val saved = link.lastHost?.let { PcEndpoint(it, link.port) }
-            // After a failure the PC may have moved. What the search finds restarts this.
-            val endpoint = if (failed || saved == null) findEndpoint(link) else saved
+            // The PC may have moved: it is looked for once, and then only now and then.
+            val search = (failed || saved == null) && searchedAt.let {
+                it == null || now() - it >= SEARCH_AGAIN_MS || network != searchedOn
+            }
+            if (search) {
+                searchedAt = now()
+                searchedOn = network
+            }
+            val endpoint = if (search) findEndpoint(link) else saved
             val since = version
             val asked = now()
             val answer = try {
@@ -105,16 +139,17 @@ class PcChangeWaiter internal constructor(
                     return
                 }
                 is ChangesAnswer.Version -> {
-                    val changed = since != null && since != answer.version
-                    // First, so that a change is not forgotten if this is cancelled here.
-                    if (changed) onChanged()
+                    searchedAt = null
+                    // Also the first answer of a pairing: what is already there has to be fetched.
+                    val changed = since != answer.version
+                    if (changed && !onChanged()) {
+                        // Not recorded, so the PC says it again at once.
+                        backOff()
+                        continue
+                    }
                     version = answer.version
                     // Nothing new, and not held: asking again at once would be a busy loop.
-                    if (since == answer.version && now() - asked < HELD_AT_LEAST_MS) {
-                        backOff()
-                    } else {
-                        wait = FIRST_WAIT_MS
-                    }
+                    if (!changed && now() - asked < HELD_AT_LEAST_MS) backOff() else wait = FIRST_WAIT_MS
                 }
             }
         }
@@ -135,6 +170,7 @@ class PcChangeWaiter internal constructor(
         private const val FIRST_WAIT_MS = 2_000L
         private const val LONGEST_WAIT_MS = 60_000L
         private const val HELD_AT_LEAST_MS = 1_000L
+        private const val SEARCH_AGAIN_MS = 5 * 60_000L
 
         private var shared: PcChangeWaiter? = null
 
@@ -143,15 +179,52 @@ class PcChangeWaiter internal constructor(
 
         private fun create(app: Context): PcChangeWaiter {
             val prefs = AppPreferencesRepository(app)
+            val passes = PcPassRunner.shared
             return PcChangeWaiter(
                 links = prefs.pcLinkFlow,
                 client = { link, endpoint -> PcSyncClient(link, endpoint, app) },
                 findEndpoint = { PcDiscovery.findReachableEndpoint(app, it) },
-                onLan = { lanNetwork(app) != null },
-                onChanged = { PcSyncScheduler.startRun(app) },
-                onRevoked = prefs::setPcRevoked,
+                lan = lanNetworks(app),
+                // An automatic pass: the backoffs of failed files hold.
+                onChanged = { passes.request { PcSyncEngine.create(app).runOnce().reachable }.await() },
+                onRevoked = {
+                    prefs.setPcRevoked(it)
+                    passes.cancel()
+                },
+                onBackground = passes::dropWaiting,
                 now = SystemClock::elapsedRealtime
             )
         }
     }
+}
+
+/** [lanNetwork] as it comes and goes. The system is listened to only while this is collected. */
+internal fun lanNetworks(context: Context): Flow<Network?> = callbackFlow {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val up = LinkedHashSet<Network>()
+    lanNetwork(context)?.let(up::add)
+    trySend(up.firstOrNull())
+    val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            up.add(network)
+            trySend(up.firstOrNull())
+        }
+
+        override fun onLost(network: Network) {
+            up.remove(network)
+            trySend(up.firstOrNull())
+        }
+    }
+    // Either of the two, and no VPN: a request asks for that unless told otherwise.
+    val request = NetworkRequest.Builder()
+        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+        .build()
+    manager.registerNetworkCallback(request, callback)
+    awaitClose { manager.unregisterNetworkCallback(callback) }
+}
+
+/** Runs [wait] while this is in the foreground, and cancels it when it is not. */
+fun LifecycleOwner.waitWhileStarted(wait: suspend () -> Unit) {
+    lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { wait() } }
 }

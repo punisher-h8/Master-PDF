@@ -25,8 +25,11 @@ class PcChangeWaiterTest {
         "Desk", "a".repeat(64), "token", 53317, emptyList(), "192.168.1.5", enabled = true, pairedAt = 1L
     )
     private val links = MutableStateFlow<PcLink?>(link)
-    private var lan = true
+    private val lan = MutableStateFlow<Any?>("wifi")
     private var passes = 0
+    private var reached = true
+    private var pass: suspend () -> Boolean = { reached }
+    private var backgrounds = 0
     private val revoked = mutableListOf<String>()
     private var found: PcEndpoint? = PcEndpoint("192.168.1.5", 53317)
     private var searches = 0
@@ -54,9 +57,10 @@ class PcChangeWaiterTest {
             }
         },
         findEndpoint = { searches++; found },
-        onLan = { lan },
-        onChanged = { passes++ },
+        lan = lan,
+        onChanged = { passes++; pass() },
         onRevoked = { revoked.add(it) },
+        onBackground = { backgrounds++ },
         now = { currentTime }
     )
 
@@ -87,14 +91,14 @@ class PcChangeWaiterTest {
     }
 
     @Test
-    fun theFirstAnswerIsOnlyNoted_andAChangeRunsOnePass() = runTest {
+    fun theFirstAnswerRunsAPass_andSoDoesEachChange() = runTest {
         start()
         assertEquals(null, asked.single().since)
         answer(100, after = 0)
-        assertEquals(0, passes)
+        assertEquals(1, passes)
         assertEquals(100L, asked.last().since)
         answer(101)
-        assertEquals(1, passes)
+        assertEquals(2, passes)
         assertEquals(101L, asked.last().since)
         assertEquals(3, asked.size)
     }
@@ -104,7 +108,7 @@ class PcChangeWaiterTest {
         start()
         answer(100, after = 0)
         repeat(5) { answer(100) }
-        assertEquals(0, passes)
+        assertEquals(1, passes)
         assertEquals(7, asked.size)
     }
 
@@ -139,7 +143,7 @@ class PcChangeWaiterTest {
         start(waiter)
         assertEquals(100L, asked.last().since)
         answer(105, after = 0)
-        assertEquals(1, passes)
+        assertEquals(2, passes)
     }
 
     @Test
@@ -202,25 +206,125 @@ class PcChangeWaiterTest {
         wait(2_000)
         assertEquals(100L, asked.last().since)
         answer(101, after = 0)
-        assertEquals(1, passes)
+        assertEquals(2, passes)
     }
 
     @Test
-    fun afterAnError_thePcIsLookedForAgain() = runTest {
+    fun aVersionIsRecordedOnlyOnceThePassReachedThePc() = runTest {
         start()
-        assertEquals(0, searches)
-        found = PcEndpoint("192.168.1.5", 53318)
+        answer(100, after = 0)
+        reached = false
+        answer(101)
+        assertEquals(2, passes)
+        for (wait in listOf(2_000L, 4_000, 8_000)) {
+            val before = asked.size
+            wait(wait - 1)
+            assertEquals("waiting $wait", before, asked.size)
+            wait(1)
+            assertEquals(before + 1, asked.size)
+            // Still the old version, which the PC answers at once.
+            assertEquals(100L, asked.last().since)
+            answer(101, after = 0)
+        }
+        reached = true
+        wait(16_000)
+        answer(101, after = 0)
+        assertEquals(101L, asked.last().since)
+        assertEquals(6, passes)
+    }
+
+    @Test
+    fun aFailedFirstPass_leavesNoVersion_andIsNotALoop() = runTest {
+        reached = false
+        start()
+        answer(100, after = 0)
+        assertEquals(1, asked.size)
+        wait(2_000)
+        assertEquals(null, asked.last().since)
+    }
+
+    @Test
+    fun goingToTheBackground_isReported_butAnotherAddressIsNot() = runTest {
+        val job = start()
+        links.value = link.copy(lastHost = "192.168.1.9")
+        runCurrent()
+        assertEquals(0, backgrounds)
+        job.cancel()
+        runCurrent()
+        assertEquals(1, backgrounds)
+    }
+
+    @Test
+    fun aPassInProgress_outlivesAnotherAddressAndTheBackground() = runTest {
+        val runner = PcPassRunner(backgroundScope)
+        val release = CompletableDeferred<Unit>()
+        var finished = 0
+        pass = { runner.request { release.await(); finished++; true }.await() }
+        val job = start()
+        answer(100, after = 0)
+        links.value = link.copy(lastHost = "192.168.1.9")
+        runCurrent()
+        job.cancel()
+        runCurrent()
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(1, finished)
+    }
+
+    @Test
+    fun theFirstFailureLooksForThePc_thenOnlyTheSavedAddressForFiveMinutes() = runTest {
+        start()
         fail()
         wait(2_000)
         assertEquals(1, searches)
-        assertEquals(53318, asked.last().endpoint.port)
-
-        found = null
+        // Retries go to the saved address alone.
+        var elapsed = 2_000L
+        var step = 4_000L
+        while (elapsed + step < 300_000) {
+            fail()
+            wait(step)
+            elapsed += step
+            step = minOf(step * 2, 60_000)
+        }
+        assertEquals(1, searches)
         fail()
-        val before = asked.size
-        wait(4_000)
+        wait(60_000)
+        fail()
+        wait(60_000)
         assertEquals(2, searches)
-        assertEquals(before, asked.size)
+    }
+
+    @Test
+    fun aNewRunOfFailures_looksForThePcAgain() = runTest {
+        start()
+        fail()
+        wait(2_000)
+        answer(100, after = 0)
+        fail()
+        wait(2_000)
+        assertEquals(2, searches)
+    }
+
+    @Test
+    fun anotherNetwork_looksForThePcAgain() = runTest {
+        start()
+        fail()
+        wait(2_000)
+        fail()
+        lan.value = "other wifi"
+        runCurrent()
+        fail()
+        wait(2_000)
+        assertEquals(2, searches)
+    }
+
+    @Test
+    fun whatTheSearchFinds_isUsed() = runTest {
+        start()
+        found = PcEndpoint("192.168.1.5", 53318)
+        fail()
+        wait(2_000)
+        assertEquals(53318, asked.last().endpoint.port)
     }
 
     @Test
@@ -232,15 +336,31 @@ class PcChangeWaiterTest {
     }
 
     @Test
-    fun withoutWifi_nothingIsAsked() = runTest {
-        lan = false
+    fun withoutWifi_nothingIsAsked_andItsReturnIsUsedAtOnce() = runTest {
         start()
-        wait(5 * 60_000)
-        assertTrue(asked.isEmpty())
-        assertEquals(0, searches)
-        lan = true
-        wait(60_000)
-        assertEquals(1, asked.size)
+        fail()
+        wait(2_000)
+        fail()
+        lan.value = null
+        runCurrent()
+        val before = asked.size
+        wait(10 * 60_000)
+        assertEquals(before, asked.size)
+        lan.value = "wifi"
+        runCurrent()
+        assertEquals(before + 1, asked.size)
+        // With the shortest wait again.
+        fail()
+        wait(2_000)
+        assertEquals(before + 2, asked.size)
+    }
+
+    @Test
+    fun losingWifi_endsTheRequest() = runTest {
+        start()
+        lan.value = null
+        runCurrent()
+        assertTrue(asked.single().cancelled)
     }
 
     @Test
