@@ -1132,12 +1132,9 @@ object PdfEngine {
     ): Int {
         var count = 0
         for (item in pages) {
-            val raw = decodeSampledBitmap(context, item.uri, 1650, 2250) ?: continue
-            val processed = processScannedBitmap(
-                raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent,
-                item.crop, recycleSourceAfterCrop = true
-            )
-            raw.recycle()
+            val processed = renderScanPage(item) {
+                decodeSampledBitmap(context, item.uri, 1650, 2250)
+            } ?: continue
             try {
                 action(count + 1, processed)
             } finally {
@@ -1674,22 +1671,27 @@ object PdfEngine {
      * export and the preview: transparent pixels are stored as (0,0,0,0) and the Clean filters
      * read raw pixels, so without this they came out black.
      */
-    internal fun decodeSampledBitmap(context: Context, uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap? {
+    internal fun decodeSampledBitmap(context: Context, uri: Uri, reqWidth: Int, reqHeight: Int): Bitmap? =
+        decodeWithSampleRule(context, uri) { w, h ->
+            var inSampleSize = 1
+            if (h > reqHeight || w > reqWidth) {
+                val halfH = h / 2
+                val halfW = w / 2
+                while (halfH / inSampleSize >= reqHeight && halfW / inSampleSize >= reqWidth) {
+                    inSampleSize *= 2
+                }
+            }
+            inSampleSize
+        }
+
+    private fun decodeWithSampleRule(context: Context, uri: Uri, sampleFor: (Int, Int) -> Int): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, bounds)
             }
-            var inSampleSize = 1
-            if (bounds.outHeight > reqHeight || bounds.outWidth > reqWidth) {
-                val halfH = bounds.outHeight / 2
-                val halfW = bounds.outWidth / 2
-                while (halfH / inSampleSize >= reqHeight && halfW / inSampleSize >= reqWidth) {
-                    inSampleSize *= 2
-                }
-            }
             val opts = BitmapFactory.Options().apply {
-                this.inSampleSize = inSampleSize
+                inSampleSize = sampleFor(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val decoded = context.contentResolver.openInputStream(uri)?.use {
@@ -1701,9 +1703,19 @@ object PdfEngine {
         }
     }
 
-    /** Decode for the editor preview: the longest side is at most [maxSide] (null if unreadable). */
+    /**
+     * Decode for the editor preview, longest side at most [maxSide] (null if unreadable). The
+     * sample size is the largest power of two that keeps the longest side at 70 % of [maxSide]
+     * or more, so a 2000 px photo is not decoded just to be shown at 1400; the result is then
+     * scaled down exactly if it is still above [maxSide]. Smaller sources are never enlarged.
+     */
     internal fun decodePreviewSource(context: Context, uri: Uri, maxSide: Int): Bitmap? {
-        val decoded = decodeSampledBitmap(context, uri, maxSide, maxSide) ?: return null
+        val decoded = decodeWithSampleRule(context, uri) { w, h ->
+            val longest = maxOf(w, h)
+            var sample = 1
+            while (longest / (sample * 2) >= maxSide * 0.7f) sample *= 2
+            sample
+        } ?: return null
         val longest = maxOf(decoded.width, decoded.height)
         if (longest <= maxSide) return decoded
         val scale = maxSide.toFloat() / longest
@@ -1715,12 +1727,13 @@ object PdfEngine {
     }
 
     /**
-     * The editor's big preview: the same [processScannedBitmap] the export runs, on a small
-     * decode of the page. Rotation is applied inside it, so callers must not rotate the result.
-     * Pure; call off the main thread. Null if the image cannot be read.
+     * The one sequence that turns a page into its final pixels, shared by the export
+     * ([forEachProcessedScanPage]) and the editor preview ([renderScanPreview]): decode (which
+     * flattens alpha onto white) -> crop -> rotation -> filter. Only [decode] differs (the size
+     * rule). Returns null if the page cannot be read; the decoded source is recycled here.
      */
-    fun renderScanPreview(context: Context, item: ScannedPageItem, maxSide: Int = 1400): Bitmap? {
-        val raw = decodePreviewSource(context, item.uri, maxSide) ?: return null
+    internal fun renderScanPage(item: ScannedPageItem, decode: () -> Bitmap?): Bitmap? {
+        val raw = decode() ?: return null
         val processed = processScannedBitmap(
             raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent,
             item.crop, recycleSourceAfterCrop = true
@@ -1728,6 +1741,14 @@ object PdfEngine {
         if (processed !== raw) raw.recycle()
         return processed
     }
+
+    /**
+     * The editor's big preview: the same pipeline as the export on a small decode of the page.
+     * Rotation is applied inside it, so callers must not rotate the result. Blocking; call off
+     * the main thread. Null if the image cannot be read.
+     */
+    fun renderScanPreview(context: Context, item: ScannedPageItem, maxSide: Int = 1400): Bitmap? =
+        renderScanPage(item) { decodePreviewSource(context, item.uri, maxSide) }
 
     fun mergePdfs(
         context: Context,

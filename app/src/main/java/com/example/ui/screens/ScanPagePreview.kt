@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,43 +24,82 @@ import com.example.data.ScannedPageItem
 import com.example.pdf.PdfEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Slider drags re-render at most this often (the previous run is cancelled by the new key). */
+/** Slider drags re-render at most this often (a superseded run is cancelled by the new key). */
 private const val PREVIEW_DEBOUNCE_MS = 150L
 
 /** What the processed preview was rendered from. */
-private data class PreviewKey(
+internal data class PreviewKey(
     val uriString: String,
     val rotationDegrees: Int,
     val filterMode: ScanFilterMode,
     val intensityPercent: Int,
     val sharpenPercent: Int,
     val crop: CropQuad?
-)
+) {
+    /** Same page: same image and same crop. A different crop is a different picture. */
+    fun samePage(other: PreviewKey) = uriString == other.uriString && crop == other.crop
 
-/** Same page, crop, rotation and filter: only the intensity or sharpness differ. */
-private fun PreviewKey.sameLook(other: PreviewKey) =
-    uriString == other.uriString &&
-        rotationDegrees == other.rotationDegrees &&
-        filterMode == other.filterMode &&
-        crop == other.crop
+    /** Same page, rotation and filter: only the intensity or sharpness differ. */
+    fun sameLook(other: PreviewKey) =
+        samePage(other) && rotationDegrees == other.rotationDegrees && filterMode == other.filterMode
+}
+
+/**
+ * Slider drags on the look that is already shown wait [PREVIEW_DEBOUNCE_MS]; the first render,
+ * a new page or crop, and a chip tap (filter or rotation) start at once.
+ */
+internal fun shouldDebouncePreview(shown: PreviewKey?, next: PreviewKey): Boolean =
+    shown != null && shown.sameLook(next)
+
+/** The processed bitmap stays on screen while a new look of the SAME page is computed. */
+internal fun canShowProcessed(shown: PreviewKey?, current: PreviewKey): Boolean =
+    shown != null && shown.samePage(current)
 
 private fun ScannedPageItem.previewKey() = PreviewKey(
     uri.toString(), rotationDegrees, filterMode, filterIntensityPercent, sharpenPercent, crop
 )
 
+/** One render at a time: each one holds tens of MB (decode, scaled copy, filter temporaries). */
+private val renderLock = Mutex()
+
+/**
+ * Renders on the default dispatcher, one at a time. A superseded job that is still waiting for
+ * its turn leaves at once (the lock is cancellable and the check follows it). Any failure,
+ * including running out of memory, gives null so the placeholder stays; nothing is logged.
+ */
+private suspend fun renderPreview(context: Context, item: ScannedPageItem): Bitmap? =
+    withContext(Dispatchers.Default) {
+        renderLock.withLock {
+            ensureActive()
+            try {
+                PdfEngine.renderScanPreview(context, item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
 /**
  * The big page preview. It shows the bitmap produced by [PdfEngine.renderScanPreview], i.e. the
- * same code the saved PDF and images use, so the two cannot differ. While that is computed it
- * shows the old Coil image with the colour-matrix approximation (and its own rotation) as a
- * placeholder. The processed bitmap already contains the rotation: it is never rotated again.
+ * same pipeline the saved PDF and images use. Rotation is inside it: the processed bitmap is
+ * never rotated again. For a new page, or before anything has been shown, the old Coil image
+ * with the colour-matrix approximation (and its own rotation) is the placeholder.
+ *
+ * Known and accepted: the pixel radii of the older filters (shadow removal, auto enhance, black
+ * and white) are fixed in pixels, so on this 1400 px preview they look slightly different from
+ * the export size. This is to be checked on the phone.
  *
  * Memory: only the latest processed bitmap (longest side 1400) is kept, as an [ImageBitmap] in
  * state. A replaced bitmap is not recycled, because the render thread may still be drawing it;
- * it is dropped and the GC frees it. A bitmap whose run was cancelled before it was ever shown
- * is recycled at once, since nothing can be using it.
+ * it is dropped and the GC frees it.
  */
 @Composable
 fun ScanPagePreview(
@@ -71,24 +112,13 @@ fun ScanPagePreview(
     var shown by remember { mutableStateOf<Pair<PreviewKey, ImageBitmap>?>(null) }
 
     LaunchedEffect(key) {
-        // A new page, crop, rotation or filter renders at once; slider drags on the page that is
-        // already shown are debounced.
-        if (shown?.first?.sameLook(key) == true) delay(PREVIEW_DEBOUNCE_MS)
-        val bitmap = withContext(Dispatchers.Default) {
-            PdfEngine.renderScanPreview(context, item)
-        }
-        if (bitmap == null) return@LaunchedEffect
-        if (!isActive) {
-            bitmap.recycle()
-            return@LaunchedEffect
-        }
+        if (shouldDebouncePreview(shown?.first, key)) delay(PREVIEW_DEBOUNCE_MS)
+        val bitmap = renderPreview(context, item) ?: return@LaunchedEffect
         shown = key to bitmap.asImageBitmap()
     }
 
     val current = shown
-    // Intensity and sharpness drags keep the previous result until the new one is ready; a new
-    // page, crop, rotation or filter shows the placeholder instead of a stale, wrong-looking image.
-    val usable = current != null && current.first.sameLook(key)
+    val usable = current != null && canShowProcessed(current.first, key)
     if (usable) {
         Image(
             bitmap = current.second,

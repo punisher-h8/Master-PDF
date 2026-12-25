@@ -131,4 +131,64 @@ class PdfEngineRenderPreviewTest {
             )
         }
     }
+
+    @Test
+    fun `preview equals the real export pipeline pixel for pixel`() {
+        val uri = jpeg("rp_export.jpg", page())
+        val quad = com.example.data.CropQuad(
+            com.example.data.CropPoint(0.1f, 0.1f), com.example.data.CropPoint(0.9f, 0.12f),
+            com.example.data.CropPoint(0.88f, 0.9f), com.example.data.CropPoint(0.08f, 0.92f)
+        )
+        val cases = listOf(
+            item(uri, ScanFilterMode.ORIGINAL),
+            item(uri, ScanFilterMode.MAGIC_SCAN, intensity = 70, sharpen = 20),
+            item(uri, ScanFilterMode.BLACK_WHITE),
+            item(uri, ScanFilterMode.CLEAN, rotation = 90).copy(crop = quad),
+            item(uri, ScanFilterMode.CLEAN_GRAY).copy(crop = quad),
+            item(uri, ScanFilterMode.CLEAN, rotation = 90)
+        )
+        for ((n, case) in cases.withIndex()) {
+            var exported: Bitmap? = null
+            PdfEngine.forEachProcessedScanPage(context, listOf(case)) { _, bmp ->
+                exported = bmp.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            // The page is below the export's 1650x2250 size, so maxSide 800 is the same decode.
+            val preview = PdfEngine.renderScanPreview(context, case, maxSide = 800)!!
+            assertSamePixels(exported!!, preview, "export case $n ${case.filterMode}")
+        }
+    }
+
+    @Test
+    fun `preview decode never exceeds maxSide and is not larger than needed`() {
+        val big = Bitmap.createBitmap(2000, 1000, Bitmap.Config.ARGB_8888)
+        val uri = jpeg("rp_big.jpg", big)
+        val out = PdfEngine.decodePreviewSource(context, uri, 1400)!!
+        assertTrue(maxOf(out.width, out.height) <= 1400)
+        assertTrue(maxOf(out.width, out.height) >= 980)
+    }
+
+    private fun key(
+        uri: String = "a", rot: Int = 0, mode: ScanFilterMode = ScanFilterMode.CLEAN,
+        intensity: Int = 100, crop: com.example.data.CropQuad? = null
+    ) = com.example.ui.screens.PreviewKey(uri, rot, mode, intensity, 0, crop)
+
+    @Test
+    fun `debounce only for intensity changes on the shown look`() {
+        val shown = key()
+        assertTrue(!com.example.ui.screens.shouldDebouncePreview(null, key())) // first render
+        assertTrue(com.example.ui.screens.shouldDebouncePreview(shown, key(intensity = 50)))
+        assertTrue(!com.example.ui.screens.shouldDebouncePreview(shown, key(mode = ScanFilterMode.MAGIC_SCAN)))
+        assertTrue(!com.example.ui.screens.shouldDebouncePreview(shown, key(rot = 90)))
+        assertTrue(!com.example.ui.screens.shouldDebouncePreview(shown, key(uri = "b")))
+    }
+
+    @Test
+    fun `the shown bitmap is kept for the same page only`() {
+        val shown = key()
+        assertTrue(!com.example.ui.screens.canShowProcessed(null, key()))
+        assertTrue(com.example.ui.screens.canShowProcessed(shown, key(mode = ScanFilterMode.BLACK_WHITE)))
+        assertTrue(com.example.ui.screens.canShowProcessed(shown, key(intensity = 10)))
+        assertTrue(!com.example.ui.screens.canShowProcessed(shown, key(uri = "b")))
+        assertTrue(!com.example.ui.screens.canShowProcessed(shown, key(crop = com.example.data.CropQuad.full())))
+    }
 }
