@@ -188,9 +188,11 @@ public sealed class WindowTests
     [Fact]
     public void ChosenSize_IsUsed() => In(arabic: true, 100, () =>
     {
-        using var form = Open(Model("linked"), new Size(700, 810));
+        // Small enough for every screen: Windows itself limits a window to the screen it is on, and CI
+        // machines have small ones.
+        using var form = Open(Model("linked"), new Size(640, 520));
 
-        Assert.Equal(new Size(700, 810), form.ClientSize);
+        Assert.Equal(new Size(640, 520), form.ClientSize);
     });
 
     internal static T Find<T>(Control root) where T : Control => All(root).OfType<T>().Single();
