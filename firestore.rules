@@ -41,7 +41,7 @@ service cloud.firestore {
     }
 
     function isValidSourceType(src) {
-      return src in ['IMPORTED', 'CREATED', 'SCANNED', 'IMAGES', 'MERGED', 'EXTRACTED', 'EDITED', 'WATERMARKED', 'GUIDE'];
+      return src in ['IMPORTED', 'CREATED', 'SCANNED', 'IMAGES', 'MERGED', 'EXTRACTED', 'EDITED', 'WATERMARKED', 'GUIDE', 'N_UP'];
     }
 
     function isValidPaperStyle(style) {
