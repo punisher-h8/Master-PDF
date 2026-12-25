@@ -276,6 +276,33 @@ class PdfEngineCropTest {
     }
 
     @Test
+    fun `the suggested crop leaves no strip of the dark table along any edge`() {
+        for (degrees in listOf(6f, -6f, 0f, 2f)) {
+            val photo = Bitmap.createBitmap(1500, 2000, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(photo)
+            canvas.drawColor(Color.rgb(40, 40, 40))
+            canvas.rotate(degrees, 750f, 1000f)
+            canvas.drawRect(200f, 250f, 1300f, 1750f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(230, 230, 230) })
+            val out = PdfEngine.warpToQuad(photo, PdfEngine.suggestQuad(photo))
+            // The page is 1100 x 1500: only a thin margin may be lost.
+            assertTrue("$degrees: ${out.width}x${out.height}", out.width >= 1060 && out.height >= 1460)
+            fun light(x: Int, y: Int) = Color.luminance(out.getPixel(x, y)) >= Color.luminance(Color.rgb(100, 100, 100))
+            for (i in 0..3) {
+                val lines = mapOf(
+                    "row $i" to (0 until out.width).map { light(it, i) },
+                    "row -$i" to (0 until out.width).map { light(it, out.height - 1 - i) },
+                    "column $i" to (0 until out.height).map { light(i, it) },
+                    "column -$i" to (0 until out.height).map { light(out.width - 1 - i, it) }
+                )
+                for ((name, line) in lines) {
+                    val share = line.count { it }.toFloat() / line.size
+                    assertTrue("$degrees degrees, $name: $share light", share >= 0.98f)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `the page is picked over a smaller bright blob`() {
         val photo = pagePhoto { c, p -> c.drawRect(0f, 370f, 40f, 400f, p) }
         assertNear(rotatedRect(300, 400, 225f, 320f, 8f), PdfEngine.suggestQuad(photo), 0.04f)

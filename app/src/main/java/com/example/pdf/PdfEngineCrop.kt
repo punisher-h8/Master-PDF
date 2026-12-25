@@ -24,6 +24,8 @@ private const val SUGGEST_MIN_CONTRAST = 20
 private const val SUGGEST_MIN_AREA = 0.20f
 private const val SUGGEST_MAX_AREA = 0.97f
 private const val SUGGEST_MIN_BOX_COVERAGE = 0.60f
+/** How far every edge of a found page moves inwards, as a part of the image's longer side. */
+private const val SUGGEST_EDGE_MARGIN = 0.006f
 
 /**
  * Cuts [quad] (normalised to [source]) out of [source] and straightens it into a rectangle.
@@ -94,7 +96,34 @@ private fun findBrightPage(source: Bitmap): CropQuad? {
     }
     val blurred = boxBlur(gray, w, h)
     val threshold = otsuThreshold(blurred) ?: return null
-    return pageComponentQuad(BooleanArray(w * h) { blurred[it] > threshold }, w, h)
+    return pageComponentQuad(BooleanArray(w * h) { blurred[it] > threshold }, w, h)?.insideEdges(w, h)
+}
+
+/**
+ * The quad with every edge moved inwards by [SUGGEST_EDGE_MARGIN]. Corners exactly on the border
+ * of the page took a strip of the dark table, a pixel or so wide, into the crop, and the Clean
+ * filter made a black line of it. Unchanged if it would no longer be usable.
+ */
+private fun CropQuad.insideEdges(w: Int, h: Int): CropQuad {
+    val margin = SUGGEST_EDGE_MARGIN * max(w, h)
+    val corners = listOf(topLeft, topRight, bottomRight, bottomLeft)
+    // In pixels, a corner moves along both edges that meet in it, by margin / sin(its angle):
+    // that shifts each of the two edges by exactly the margin.
+    val moved = corners.indices.map { i ->
+        val x = corners[i].x * w
+        val y = corners[i].y * h
+        val before = corners[(i + 3) % 4]
+        val after = corners[(i + 1) % 4]
+        val ax = before.x * w - x
+        val ay = before.y * h - y
+        val bx = after.x * w - x
+        val by = after.y * h - y
+        val cross = bx * ay - by * ax // |a| |b| sin, positive in a usable (clockwise) quad
+        val alongA = margin * hypot(bx, by) / cross
+        val alongB = margin * hypot(ax, ay) / cross
+        CropPoint((x + ax * alongA + bx * alongB) / w, (y + ay * alongA + by * alongB) / h)
+    }
+    return CropQuad(moved[0], moved[1], moved[2], moved[3]).takeIf { it.isUsable() } ?: this
 }
 
 /** Mean of the (2r+1)^2 window, cut at the image edges. */
