@@ -121,9 +121,12 @@ fun CropPageDialog(
                 CropImage(it.asImageBitmap(), PdfEngine.suggestQuad(it))
             }
         }
-        if (loaded != null && item.crop == null) quad = loaded.suggestion
-        image = loaded
-        unreadable = loaded == null
+        // Already the main thread in the app; for tests, see rememberPhotoImporter.
+        withContext(Dispatchers.Main.immediate) {
+            if (loaded != null && item.crop == null) quad = loaded.suggestion
+            image = loaded
+            unreadable = loaded == null
+        }
     }
 
     Dialog(

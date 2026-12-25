@@ -588,11 +588,6 @@ sealed interface AppStrings {
         EnglishStrings -> "Text sharpness"
     }
 
-    fun scanSharpenPreviewOnlyHint(): String = when (this) {
-        ArabicStrings -> "يُطبَّق وضوح النص على الصفحة المحفوظة فقط، لا على المعاينة المباشرة."
-        EnglishStrings -> "Text sharpness applies to the saved page only, not the live preview."
-    }
-
     fun scanCropBtn(): String = when (this) {
         ArabicStrings -> "قص"
         EnglishStrings -> "Crop"

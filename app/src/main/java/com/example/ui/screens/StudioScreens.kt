@@ -76,10 +76,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,10 +87,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import com.example.pdf.PdfEngine
-import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1215,31 +1211,17 @@ fun ImagesToPdfScreen(
     ) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    var title by remember { mutableStateOf("Photo Folio") }
-    var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var selectedSize by remember { mutableStateOf(PageSizePreset.A4) }
-    var fitMode by remember { mutableStateOf(ImageFitMode.FIT_MARGIN) }
+    var title by rememberSaveable { mutableStateOf("Photo Folio") }
+    var selectedUris by rememberSaveable(stateSaver = UriListSaver) { mutableStateOf(emptyList()) }
+    var selectedSize by rememberSaveable { mutableStateOf(PageSizePreset.A4) }
+    var fitMode by rememberSaveable { mutableStateOf(ImageFitMode.FIT_MARGIN) }
 
-    val importContext = LocalContext.current
-    val importScope = rememberCoroutineScope()
-    var importingCount by remember { mutableIntStateOf(0) }
+    // The export decodes with BitmapFactory, which ignores EXIF: make photos upright first.
+    val importer = rememberPhotoImporter { upright -> selectedUris = (selectedUris + upright).distinct() }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            // The export decodes with BitmapFactory, which ignores EXIF: make photos upright first.
-            importScope.launch {
-                importingCount++
-                try {
-                    val upright = uris.map { PdfEngine.normalizeImportedImage(importContext, it) }
-                    selectedUris = (selectedUris + upright).distinct()
-                } finally {
-                    importingCount--
-                }
-            }
-        }
-    }
+    ) { uris -> importer.import(uris) }
 
     Scaffold(
         topBar = {
@@ -1276,7 +1258,7 @@ fun ImagesToPdfScreen(
                     )
                     Button(
                         onClick = { onBuildImagesPdf(title, selectedUris, selectedSize, fitMode) },
-                        enabled = !isBusy && importingCount == 0 && selectedUris.isNotEmpty(),
+                        enabled = !isBusy && !importer.isImporting && selectedUris.isNotEmpty(),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("images_build_pdf_button")
                     ) {

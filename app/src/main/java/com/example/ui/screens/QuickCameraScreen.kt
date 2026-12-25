@@ -58,9 +58,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,7 +92,6 @@ import com.example.ui.rememberDocumentScanLauncher
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 
 private enum class CameraCapturePreset(
     val defaultFilter: ScanFilterMode,
@@ -118,52 +116,34 @@ fun QuickCameraScreen(
     val playNav = rememberUiFeedbackAction(UiSoundType.NAV)
     val playToggle = rememberUiFeedbackAction(UiSoundType.TOGGLE)
 
-    var selectedPreset by remember { mutableStateOf(CameraCapturePreset.DOCUMENT) }
-    var defaultIntensity by remember { mutableIntStateOf(100) }
-    var defaultSharpen by remember { mutableIntStateOf(0) }
-    var capturedPages by remember { mutableStateOf<List<ScannedPageItem>>(emptyList()) }
-    var activeIndex by remember { mutableIntStateOf(0) }
-    val docTitle = remember {
+    var selectedPreset by rememberSaveable { mutableStateOf(CameraCapturePreset.DOCUMENT) }
+    var defaultIntensity by rememberSaveable { mutableIntStateOf(100) }
+    var defaultSharpen by rememberSaveable { mutableIntStateOf(0) }
+    var capturedPages by rememberSaveable(stateSaver = ScannedPagesSaver) { mutableStateOf(emptyList()) }
+    var activeIndex by rememberSaveable { mutableIntStateOf(0) }
+    val docTitle = rememberSaveable {
         "CamPDF_${SimpleDateFormat("MMdd_HHmm", Locale.US).format(Date())}"
     }
-    var showFinishSheet by remember { mutableStateOf(false) }
+    var showFinishSheet by rememberSaveable { mutableStateOf(false) }
     var sheetMessage by remember { mutableStateOf<String?>(null) }
-    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCaptureUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var cameraDeniedBanner by remember { mutableStateOf(false) }
-    val importScope = rememberCoroutineScope()
-    var importingCount by remember { mutableIntStateOf(0) }
     // The page whose crop dialog is open. A single new photo opens it by itself.
-    var cropPageId by remember { mutableStateOf<String?>(null) }
+    var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val importer = rememberPhotoImporter { uris ->
+        val added = PdfEngine.mapScanPagesToItems(uris, selectedPreset.defaultFilter, defaultIntensity, defaultSharpen)
+        capturedPages = capturedPages + added
+        activeIndex = capturedPages.lastIndex
+        if (cropPageId == null) cropPageId = added.singleOrNull()?.id
+    }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCaptureUri
         pendingCaptureUri = null
-        if (success && uri != null) {
-            val filter = selectedPreset.defaultFilter
-            val intensity = defaultIntensity
-            val sharpen = defaultSharpen
-            importScope.launch {
-                importingCount++
-                try {
-                    val upright = PdfEngine.normalizeImportedImage(context, uri)
-                    val newShot = ScannedPageItem(
-                        id = UUID.randomUUID().toString(),
-                        uri = upright,
-                        rotationDegrees = 0,
-                        filterMode = filter,
-                        filterIntensityPercent = intensity,
-                        sharpenPercent = sharpen
-                    )
-                    capturedPages = capturedPages + newShot
-                    activeIndex = capturedPages.lastIndex
-                    if (cropPageId == null) cropPageId = newShot.id
-                } finally {
-                    importingCount--
-                }
-            }
-        }
+        if (success && uri != null) importer.import(listOf(uri))
     }
 
     val launchCamera = {
@@ -185,33 +165,7 @@ fun QuickCameraScreen(
 
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            val filter = selectedPreset.defaultFilter
-            val intensity = defaultIntensity
-            val sharpen = defaultSharpen
-            importScope.launch {
-                importingCount++
-                try {
-                    val added = uris.map { uri ->
-                        ScannedPageItem(
-                            id = UUID.randomUUID().toString(),
-                            uri = PdfEngine.normalizeImportedImage(context, uri),
-                            rotationDegrees = 0,
-                            filterMode = filter,
-                            filterIntensityPercent = intensity,
-                            sharpenPercent = sharpen
-                        )
-                    }
-                    capturedPages = capturedPages + added
-                    activeIndex = capturedPages.lastIndex
-                    if (cropPageId == null) cropPageId = added.singleOrNull()?.id
-                } finally {
-                    importingCount--
-                }
-            }
-        }
-    }
+    ) { uris -> importer.import(uris) }
 
     val scanLauncher = rememberDocumentScanLauncher(
         onPagesCaptured = { uris ->
@@ -316,7 +270,7 @@ fun QuickCameraScreen(
             }
         }
 
-        if (importingCount > 0) {
+        if (importer.isImporting) {
             item {
                 Box(
                     modifier = Modifier
@@ -540,11 +494,6 @@ fun QuickCameraScreen(
                                 .fillMaxWidth()
                                 .testTag("scan_sharpen_slider")
                         )
-                        Text(
-                            text = strings.scanSharpenPreviewOnlyHint(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -646,7 +595,7 @@ fun QuickCameraScreen(
             // Done CTA
             item {
                 Button(
-                    enabled = !isBusy && importingCount == 0 && capturedPages.isNotEmpty(),
+                    enabled = !isBusy && !importer.isImporting && capturedPages.isNotEmpty(),
                     onClick = {
                         playNav()
                         showFinishSheet = true
@@ -693,7 +642,7 @@ fun QuickCameraScreen(
             pageCount = capturedPages.size,
             initialTitle = docTitle,
             initialPageSize = PageSizePreset.A4,
-            isBusy = isBusy || importingCount > 0,
+            isBusy = isBusy || importer.isImporting,
             onSaveToLibrary = { t, s ->
                 showFinishSheet = false
                 sheetMessage = null

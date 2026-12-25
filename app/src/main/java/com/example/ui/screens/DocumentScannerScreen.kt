@@ -64,9 +64,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,7 +87,6 @@ import com.example.data.ScannedPageItem
 import com.example.pdf.PdfEngine
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.rememberDocumentScanLauncher
-import java.util.UUID
 
 // The Clean filters come first in the chip row, as the recommended choice.
 private val SCAN_FILTER_CHIPS: List<ScanFilterMode> = listOf(ScanFilterMode.CLEAN, ScanFilterMode.CLEAN_GRAY)
@@ -108,51 +106,33 @@ fun DocumentScannerScreen(
     val strings = LocalAppStrings.current
     val context = LocalContext.current
 
-    val docTitle = remember { "Scan_${java.text.SimpleDateFormat("MMdd_HHmm", java.util.Locale.US).format(java.util.Date())}" }
-    var scannedPages by remember { mutableStateOf<List<ScannedPageItem>>(emptyList()) }
-    var activePageIndex by remember { mutableIntStateOf(0) }
-    var defaultFilter by remember { mutableStateOf(ScanFilterMode.CLEAN) }
-    var defaultIntensity by remember { mutableIntStateOf(100) }
-    var defaultSharpen by remember { mutableIntStateOf(0) }
+    val docTitle = rememberSaveable { "Scan_${java.text.SimpleDateFormat("MMdd_HHmm", java.util.Locale.US).format(java.util.Date())}" }
+    var scannedPages by rememberSaveable(stateSaver = ScannedPagesSaver) { mutableStateOf(emptyList()) }
+    var activePageIndex by rememberSaveable { mutableIntStateOf(0) }
+    var defaultFilter by rememberSaveable { mutableStateOf(ScanFilterMode.CLEAN) }
+    var defaultIntensity by rememberSaveable { mutableIntStateOf(100) }
+    var defaultSharpen by rememberSaveable { mutableIntStateOf(0) }
     val pageSize = PageSizePreset.A4
-    var showFinishSheet by remember { mutableStateOf(false) }
+    var showFinishSheet by rememberSaveable { mutableStateOf(false) }
     var sheetMessage by remember { mutableStateOf<String?>(null) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var cameraDeniedBanner by remember { mutableStateOf(false) }
-    val importScope = rememberCoroutineScope()
-    var importingCount by remember { mutableIntStateOf(0) }
     // The page whose crop dialog is open. A single new photo opens it by itself.
-    var cropPageId by remember { mutableStateOf<String?>(null) }
+    var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val importer = rememberPhotoImporter { uris ->
+        val added = PdfEngine.mapScanPagesToItems(uris, defaultFilter, defaultIntensity, defaultSharpen)
+        scannedPages = scannedPages + added
+        activePageIndex = scannedPages.lastIndex
+        if (cropPageId == null) cropPageId = added.singleOrNull()?.id
+    }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
         pendingCameraUri = null
-        if (success && uri != null) {
-            val filter = defaultFilter
-            val intensity = defaultIntensity
-            val sharpen = defaultSharpen
-            importScope.launch {
-                importingCount++
-                try {
-                    val upright = PdfEngine.normalizeImportedImage(context, uri)
-                    val newItem = ScannedPageItem(
-                        id = UUID.randomUUID().toString(),
-                        uri = upright,
-                        rotationDegrees = 0,
-                        filterMode = filter,
-                        filterIntensityPercent = intensity,
-                        sharpenPercent = sharpen
-                    )
-                    scannedPages = scannedPages + newItem
-                    activePageIndex = scannedPages.lastIndex
-                    if (cropPageId == null) cropPageId = newItem.id
-                } finally {
-                    importingCount--
-                }
-            }
-        }
+        if (success && uri != null) importer.import(listOf(uri))
     }
 
     val launchCameraCapture = {
@@ -174,33 +154,7 @@ fun DocumentScannerScreen(
 
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            val filter = defaultFilter
-            val intensity = defaultIntensity
-            val sharpen = defaultSharpen
-            importScope.launch {
-                importingCount++
-                try {
-                    val added = uris.map { uri ->
-                        ScannedPageItem(
-                            id = UUID.randomUUID().toString(),
-                            uri = PdfEngine.normalizeImportedImage(context, uri),
-                            rotationDegrees = 0,
-                            filterMode = filter,
-                            filterIntensityPercent = intensity,
-                            sharpenPercent = sharpen
-                        )
-                    }
-                    scannedPages = scannedPages + added
-                    activePageIndex = scannedPages.lastIndex
-                    if (cropPageId == null) cropPageId = added.singleOrNull()?.id
-                } finally {
-                    importingCount--
-                }
-            }
-        }
-    }
+    ) { uris -> importer.import(uris) }
 
     val scanLauncher = rememberDocumentScanLauncher(
         onPagesCaptured = { uris ->
@@ -298,7 +252,7 @@ fun DocumentScannerScreen(
                 }
             }
 
-            if (importingCount > 0) {
+            if (importer.isImporting) {
                 item {
                     Box(
                         modifier = Modifier
@@ -592,11 +546,6 @@ fun DocumentScannerScreen(
                                 .fillMaxWidth()
                                 .testTag("scan_sharpen_slider")
                         )
-                        Text(
-                            text = strings.scanSharpenPreviewOnlyHint(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
 
@@ -663,7 +612,7 @@ fun DocumentScannerScreen(
                 // Compile CTA
                 item {
                     Button(
-                        enabled = !isBusy && importingCount == 0 && scannedPages.isNotEmpty(),
+                        enabled = !isBusy && !importer.isImporting && scannedPages.isNotEmpty(),
                         onClick = { showFinishSheet = true },
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
@@ -708,7 +657,7 @@ fun DocumentScannerScreen(
             pageCount = scannedPages.size,
             initialTitle = docTitle,
             initialPageSize = pageSize,
-            isBusy = isBusy || importingCount > 0,
+            isBusy = isBusy || importer.isImporting,
             onSaveToLibrary = { t, s ->
                 showFinishSheet = false
                 sheetMessage = null

@@ -62,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -872,39 +873,51 @@ fun FolioApp(
                         }
 
                         composable(FolioRoutes.CAMERA_TAB) {
-                            QuickCameraScreen(
-                                isBusy = libraryState.isBusy,
-                                onCompileCapture = { title, pages, size ->
-                                    viewModel.createScannedPdf(title, pages, size) { newId ->
-                                        navController.navigate(FolioRoutes.reader(newId))
-                                    }
-                                },
-                                onSaveImagesToGallery = saveScanImages,
-                                onShareScan = shareScan,
-                                onOpenScannerTab = {
-                                    navController.navigate(FolioRoutes.SCANNER_TAB) {
-                                        popUpTo(FolioRoutes.LIBRARY) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                modifier = Modifier.statusBarsPadding()
-                            )
+                            // The pages are saved state, so they would still be here on the way
+                            // back from the reader: a saved scan starts a fresh screen.
+                            var savedScans by rememberSaveable { mutableIntStateOf(0) }
+                            key(savedScans) {
+                                QuickCameraScreen(
+                                    isBusy = libraryState.isBusy,
+                                    onCompileCapture = { title, pages, size ->
+                                        viewModel.createScannedPdf(title, pages, size) { newId ->
+                                            savedScans++
+                                            navController.navigate(FolioRoutes.reader(newId))
+                                        }
+                                    },
+                                    onSaveImagesToGallery = saveScanImages,
+                                    onShareScan = shareScan,
+                                    onOpenScannerTab = {
+                                        navController.navigate(FolioRoutes.SCANNER_TAB) {
+                                            popUpTo(FolioRoutes.LIBRARY) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    modifier = Modifier.statusBarsPadding()
+                                )
+                            }
                         }
 
                         composable(FolioRoutes.SCANNER_TAB) {
-                            DocumentScannerScreen(
-                                isBusy = libraryState.isBusy,
-                                showBackButton = false,
-                                onBack = {},
-                                onCompileScan = { title, pages, size ->
-                                    viewModel.createScannedPdf(title, pages, size) { newId ->
-                                        navController.navigate(FolioRoutes.reader(newId))
-                                    }
-                                },
-                                onSaveImagesToGallery = saveScanImages,
-                                onShareScan = shareScan
-                            )
+                            // The pages are saved state, so they would still be here on the way
+                            // back from the reader: a saved scan starts a fresh screen.
+                            var savedScans by rememberSaveable { mutableIntStateOf(0) }
+                            key(savedScans) {
+                                DocumentScannerScreen(
+                                    isBusy = libraryState.isBusy,
+                                    showBackButton = false,
+                                    onBack = {},
+                                    onCompileScan = { title, pages, size ->
+                                        viewModel.createScannedPdf(title, pages, size) { newId ->
+                                            savedScans++
+                                            navController.navigate(FolioRoutes.reader(newId))
+                                        }
+                                    },
+                                    onSaveImagesToGallery = saveScanImages,
+                                    onShareScan = shareScan
+                                )
+                            }
                         }
 
                         composable(FolioRoutes.SCANNER_PUSH) {

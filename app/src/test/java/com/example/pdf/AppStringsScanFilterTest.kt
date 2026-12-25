@@ -27,11 +27,10 @@ class AppStringsScanFilterTest {
     }
 
     @Test
-    fun `the new slider and caption strings are non-blank in both languages`() {
+    fun `the new slider strings are non-blank in both languages`() {
         for (strings in listOf(ArabicStrings, EnglishStrings)) {
             assertTrue(strings.scanIntensityLabel().isNotBlank())
             assertTrue(strings.scanSharpenLabel().isNotBlank())
-            assertTrue(strings.scanSharpenPreviewOnlyHint().isNotBlank())
         }
     }
 

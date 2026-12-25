@@ -1152,7 +1152,8 @@ object PdfEngine {
                 try {
                     renderScanPage(item) { decodeSampledBitmap(context, item.uri, 825, 1125) }
                 } catch (_: OutOfMemoryError) {
-                    throw IllegalStateException("Out of memory while processing a page")
+                    // No message: the screens then show their own translated one.
+                    throw IllegalStateException()
                 }
             } ?: continue
             try {
