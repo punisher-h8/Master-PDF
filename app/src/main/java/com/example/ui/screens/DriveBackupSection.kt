@@ -152,6 +152,7 @@ fun DriveBackupContent(
                     Text(strings.driveConflictHint, style = MaterialTheme.typography.bodySmall, color = muted)
                 }
                 if (state.notLinked > 0) Text(strings.driveNotLinked(state.notLinked), color = muted)
+                if (state.foreign > 0) Text(strings.driveForeign(state.foreign), color = muted)
                 if (state.gone > 0) Text(strings.driveGone(state.gone), color = muted)
                 if (state.running) Busy(strings.driveBackingUp)
                 Problem(state, strings) { tap(); onGrantPermission() }

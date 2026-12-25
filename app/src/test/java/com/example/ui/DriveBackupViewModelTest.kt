@@ -11,6 +11,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.cloud.CloudDocuments
 import com.example.cloud.CloudPdfProject
+import com.example.cloud.CloudProjectList
 import com.example.cloud.FakeProjectStore
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
@@ -45,6 +46,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -78,6 +80,7 @@ class DriveBackupViewModelTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val work = DriveBackupWork(scope)
     private val projects = MutableStateFlow<List<CloudPdfProject>>(emptyList())
+    private val confirmed = MutableStateFlow(true)
     private val wifi = MutableStateFlow(true)
     private val models = ViewModelStore()
     private val viewModels = mutableSetOf<DriveBackupViewModel>()
@@ -122,7 +125,8 @@ class DriveBackupViewModelTest {
             override fun <T : ViewModel> create(modelClass: Class<T>): T = DriveBackupViewModel(
                 context, account, repository, database.driveBackupDao(), prefs, engine,
                 DriveRestorer(context, repository, { drive }, { account }),
-                authorizer, work, projectsFlow ?: projects, wifi, projectsTimeoutMs = 500
+                authorizer, work,
+                combine(projectsFlow ?: projects, confirmed) { list, sure -> CloudProjectList(list, sure) }, wifi, projectsTimeoutMs = 500
             ) as T
         }
         return ViewModelProvider(models, factory)[key, DriveBackupViewModel::class.java].also { viewModels += it }
@@ -193,6 +197,8 @@ class DriveBackupViewModelTest {
     @Test
     fun theCounts_followTheFilesThemselves() = runBlocking {
         prefs.setDriveBackupEnabled("alice", true)
+        projects.value = listOf(project("p1"), project("p2"))
+        for (id in listOf("p1", "p2")) store.projects["alice" to id] = "CREATED"
         val vm = viewModel()
         for (id in listOf("p1", "p2")) {
             drive.put(id, "%PDF1 $id")
@@ -364,8 +370,68 @@ class DriveBackupViewModelTest {
             DriveBackupEntity("bob", unlinkedKey(bobs), bobs, null, null, null, null, BackupState.UNLINKED)
         )
         val last = addDocument(null)
-        assertEquals(3, vm.await { it.total >= 3 }.total)
         assertTrue(last > bobs)
+        assertEquals(1, vm.await { it.total == 3 && it.foreign > 0 }.foreign)
+    }
+
+    @Test
+    fun documentsOfAnotherAccount_countApart_andPreventSynced() = runBlocking {
+        prefs.setDriveBackupEnabled("alice", true)
+        projects.value = listOf(project("p1"))
+        addDocument("p1", claimedBy = "alice")
+        engine.runOnce()
+        val vm = viewModel()
+        vm.await { it.everythingBackedUp }
+        addDocument("p2", claimedBy = "bob")
+        val state = vm.await { it.foreign == 1 }
+        assertEquals(1, state.total)
+        assertEquals(1, state.backedUp)
+        assertFalse(state.everythingBackedUp)
+    }
+
+    @Test
+    fun aBackupWhoseProjectIsGone_isNotCalledSafe() = runBlocking {
+        prefs.setDriveBackupEnabled("alice", true)
+        store.projects["alice" to "p1"] = "IMPORTED"
+        projects.value = listOf(project("p1"))
+        val id = addDocument("p1", claimedBy = "alice")
+        engine.runOnce()
+        val vm = viewModel()
+        vm.await { id in it.backedUpDocuments }
+
+        // From the cache, or with Firestore not agreeing: that proves nothing.
+        confirmed.value = false
+        projects.value = emptyList()
+        delay(300)
+        assertEquals(setOf(id), vm.state.value.backedUpDocuments)
+        assertEquals(BackupState.DONE, database.driveBackupDao().find("alice", "p1")!!.state)
+
+        // Deleted on another phone, while its file is still in Drive.
+        store.projects.clear()
+        confirmed.value = true
+        val state = vm.await { it.gone == 1 }
+        assertTrue(state.backedUpDocuments.isEmpty())
+        assertEquals(0, state.waiting)
+        assertFalse(state.everythingBackedUp)
+        withTimeout(10_000) {
+            while (database.driveBackupDao().find("alice", "p1")!!.state != BackupState.GONE) delay(20)
+        }
+        assertEquals("%PDF1 x", drive.text("p1"))
+    }
+
+    @Test
+    fun aDocumentThatIsNotInTheListYet_isNotCalledDeleted() = runBlocking {
+        // Just linked: the list is a moment behind.
+        store.projects["alice" to "p1"] = "IMPORTED"
+        addDocument("p1", claimedBy = "alice")
+        val vm = viewModel()
+        assertEquals(1, vm.await { it.total == 1 }.waiting)
+        delay(300)
+        assertEquals(BackupState.PENDING, database.driveBackupDao().find("alice", "p1")!!.state)
+        // Older documents of the app that no list has confirmed are not judged either.
+        confirmed.value = false
+        addDocument("p8")
+        assertEquals(0, vm.await { it.total == 2 }.notLinked)
     }
 
     @Test

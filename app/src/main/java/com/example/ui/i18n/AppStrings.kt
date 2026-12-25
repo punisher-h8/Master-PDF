@@ -56,6 +56,7 @@ sealed interface AppStrings {
     fun driveGone(count: Int): String
     val driveConflictHint: String
     fun driveNotLinked(count: Int): String
+    fun driveForeign(count: Int): String
     val driveBadge: String
     val cloudInfoSynced: String
     val cloudInfoOnlyHint: String
@@ -1049,6 +1050,7 @@ object EnglishStrings : AppStrings {
     override fun driveConflicts(count: Int) = "A different version is in Drive: $count"
     override fun driveGone(count: Int) = "Deleted from your account on another device, not backed up: $count"
     override val driveConflictHint = "Delete the copy on this phone to get the one from Drive"
+    override fun driveForeign(count: Int) = "Belongs to another account on this phone: $count"
     override fun driveNotLinked(count: Int) = "Not linked to your account, not backed up: $count"
     override val driveBadge = "Backed up to Google Drive"
     override val cloudInfoSynced = "Info synced"
@@ -1489,6 +1491,7 @@ object ArabicStrings : AppStrings {
     override fun driveConflicts(count: Int) = "توجد نسخة مختلفة في Drive: $count"
     override fun driveGone(count: Int) = "حُذفت من حسابك على جهاز آخر ولا تُنسخ احتياطيًا: $count"
     override val driveConflictHint = "احذف النسخة الموجودة على هذا الهاتف لتستعيد نسخة Drive"
+    override fun driveForeign(count: Int) = "تخص حسابًا آخر على هذا الهاتف: $count"
     override fun driveNotLinked(count: Int) = "غير مرتبطة بحسابك ولم تُحفظ: $count"
     override val driveBadge = "محفوظ في Google Drive"
     override val cloudInfoSynced = "البيانات متزامنة"

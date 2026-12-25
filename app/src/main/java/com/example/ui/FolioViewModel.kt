@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.cloud.CloudBookmark
 import com.example.cloud.CloudDocuments
 import com.example.cloud.CloudPdfProject
+import com.example.cloud.CloudProjectList
 import com.example.cloud.CloudSyncRepository
 import com.example.data.AiProvider
 import com.example.data.AppLanguage
@@ -116,12 +117,12 @@ class FolioViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     // Two-tier Flow error unwrapping for Cloud Projects — strictly gated behind signed-in UID
-    val cloudProjectsState: StateFlow<CloudUiState<List<CloudPdfProject>>> =
+    private val projectListState: StateFlow<CloudUiState<CloudProjectList>> =
         if (currentUserId.isNullOrBlank()) {
-            MutableStateFlow<CloudUiState<List<CloudPdfProject>>>(CloudUiState.SignedOut).asStateFlow()
+            MutableStateFlow<CloudUiState<CloudProjectList>>(CloudUiState.SignedOut).asStateFlow()
         } else {
             cloudRepository.observeProjects(currentUserId)
-                .map<List<CloudPdfProject>, CloudUiState<List<CloudPdfProject>>> { CloudUiState.Success(it) }
+                .map<CloudProjectList, CloudUiState<CloudProjectList>> { CloudUiState.Success(it) }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -134,9 +135,21 @@ class FolioViewModel(
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), CloudUiState.Loading)
         }
 
-    /** The cloud projects, once they are known. */
-    val cloudProjects: Flow<List<CloudPdfProject>> =
-        cloudProjectsState.filterIsInstance<CloudUiState.Success<List<CloudPdfProject>>>().map { it.data }
+    val cloudProjectsState: StateFlow<CloudUiState<List<CloudPdfProject>>> = projectListState.map { state ->
+        when (state) {
+            is CloudUiState.Success -> CloudUiState.Success(state.data.projects)
+            is CloudUiState.Error -> state
+            CloudUiState.Loading -> CloudUiState.Loading
+            CloudUiState.SignedOut -> CloudUiState.SignedOut
+        }
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000L),
+        if (currentUserId.isNullOrBlank()) CloudUiState.SignedOut else CloudUiState.Loading
+    )
+
+    /** The cloud projects, once they are known. An error says nothing about them. */
+    val cloudProjects: Flow<CloudProjectList> =
+        projectListState.filterIsInstance<CloudUiState.Success<CloudProjectList>>().map { it.data }
 
     val cloudBookmarksState: StateFlow<CloudUiState<List<CloudBookmark>>> =
         if (currentUserId.isNullOrBlank()) {

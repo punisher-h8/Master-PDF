@@ -730,6 +730,49 @@ class DriveBackupEngineTest {
         assertNull(state("p1"))
     }
 
+    @Test
+    fun aBackupWhoseProjectIsGone_isMarked_andStaysMarked() = runBlocking {
+        val doc = addDocument("p1")
+        addDocument("p2")
+        engine.runOnce()
+        // Not in a list, but the cloud still has it, or does not answer.
+        engine.checkProjects(alice, setOf("p2"))
+        assertEquals(BackupState.DONE, state("p1"))
+        store.projects.remove("alice" to "p1")
+        store.down = IOException("offline")
+        engine.checkProjects(alice, setOf("p2"))
+        assertEquals(BackupState.DONE, state("p1"))
+        store.down = null
+        engine.checkProjects(alice, setOf("p2"))
+        assertEquals(BackupState.GONE, state("p1"))
+        assertEquals(BackupState.DONE, state("p2"))
+
+        // Its file is still in Drive. That does not make it a backup again, and changes are not sent.
+        change(doc, "%PDF1 changed")
+        engine.runOnce()
+        assertEquals(BackupState.GONE, state("p1"))
+        assertEquals("%PDF1 p1", drive.text("p1"))
+        assertEquals(2, drive.uploads.size)
+
+        // The project is back.
+        store.projects["alice" to "p1"] = "IMPORTED"
+        engine.checkProjects(alice, setOf("p1", "p2"))
+        engine.runOnce()
+        assertEquals(BackupState.DONE, state("p1"))
+        assertEquals("%PDF1 changed", drive.text("p1"))
+    }
+
+    @Test
+    fun theProjectsOfAnotherUser_areNotJudged() = runBlocking {
+        addDocument("p1")
+        engine.runOnce()
+        store.projects.clear()
+        account = bob
+        engine.checkProjects(alice, emptySet())
+        engine.checkProjects(bob, emptySet())
+        assertEquals(BackupState.DONE, state("p1"))
+    }
+
     // One document must not stop the others
 
     @Test

@@ -23,7 +23,7 @@ class AppStringsDriveBackupTest {
         s.driveSomeFailed, s.driveRestoreAll, s.driveRestoring, s.driveBadge, s.cloudInfoSynced, s.cloudInfoOnlyHint,
         s.driveBackedUp(3, 8), s.driveLastBackup("today"), s.driveWaiting(3), s.driveTooLarge(3), s.driveRestored(3, 8),
         s.driveNotOnPhone(3), s.driveConflicts(3), s.driveGone(3), s.driveRestoreFromDrive,
-        s.driveConflictHint, s.driveNotLinked(3)
+        s.driveConflictHint, s.driveNotLinked(3), s.driveForeign(3)
     ) + DriveMessage.entries.map { it.text(s) }
 
     @Test
@@ -52,6 +52,8 @@ class AppStringsDriveBackupTest {
         assertEquals("احذف النسخة الموجودة على هذا الهاتف لتستعيد نسخة Drive", ArabicStrings.driveConflictHint)
         assertEquals("Not linked to your account, not backed up: 3", EnglishStrings.driveNotLinked(3))
         assertEquals("غير مرتبطة بحسابك ولم تُحفظ: 3", ArabicStrings.driveNotLinked(3))
+        assertEquals("Belongs to another account on this phone: 3", EnglishStrings.driveForeign(3))
+        assertEquals("تخص حسابًا آخر على هذا الهاتف: 3", ArabicStrings.driveForeign(3))
         assertEquals("Restored 1 of 2", EnglishStrings.driveRestored(1, 2))
         assertEquals("استُعيد 1 من 2", ArabicStrings.driveRestored(1, 2))
     }

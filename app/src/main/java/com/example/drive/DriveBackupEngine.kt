@@ -116,6 +116,32 @@ class DriveBackupEngine internal constructor(
         }
     }
 
+    /**
+     * Compares the rows with [projectIds], a list of the user's projects that the server confirmed. A backup
+     * whose project was deleted on another phone cannot be restored any more, even while its file is still in
+     * Drive. The list may be a moment old, so the cloud is asked about each project that seems gone.
+     */
+    suspend fun checkProjects(account: DriveAccount, projectIds: Set<String>): Unit = withContext(Dispatchers.IO) {
+        passes.withLock {
+            for (row in driveDao.all(account.uid)) {
+                if (row.state.isDeletion || row.state == BackupState.UNLINKED) continue
+                val wasGone = row.state == BackupState.GONE
+                if (wasGone != (row.projectId in projectIds)) continue
+                if (currentAccount()?.uid != account.uid) return@withLock
+                val isGone = try {
+                    cloud.sourceTypeOf(account.uid, row.projectId) == null
+                } catch (e: CloudUnreachableException) {
+                    return@withLock
+                } catch (e: CloudRefusedException) {
+                    continue
+                }
+                if (isGone != wasGone) {
+                    driveDao.setState(account.uid, row.projectId, if (isGone) BackupState.GONE else BackupState.PENDING)
+                }
+            }
+        }
+    }
+
     private suspend fun isEnabled(account: DriveAccount) = prefs.driveBackupFlow(account.uid).first().enabled == true
 
     private suspend fun wasEverSwitched(account: DriveAccount) =
@@ -254,11 +280,12 @@ class DriveBackupEngine internal constructor(
         val uid = account.uid
         val sizes = mutableMapOf<String, Long>()
         for (row in driveDao.all(uid).filter { !it.state.isDeletion }) trouble.attempt {
+            // Whatever Drive still has: without its project it cannot be restored.
+            if (row.state == BackupState.GONE) return@attempt
             val doc = dao.getDocumentById(row.documentId)?.takeIf { it.cloudProjectId == row.projectId } ?: return@attempt
             val file = File(doc.uriString).takeIf { it.length() > 0 } ?: return@attempt
             val newest = inDrive[driveFileName(row.projectId)].newest()
             if (newest == null && row.driveFileId != null) {
-                if (row.state == BackupState.GONE) return@attempt
                 // What Drive no longer has is not backed up, whatever the cloud says next.
                 driveDao.setState(uid, row.projectId, BackupState.PENDING)
                 if (trouble.ask { cloud.sourceTypeOf(uid, row.projectId) } == null) {

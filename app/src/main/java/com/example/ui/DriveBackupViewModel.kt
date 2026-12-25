@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.cloud.CloudPdfProject
+import com.example.cloud.CloudProjectList
 import com.example.cloud.isFakeTextPdf
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
@@ -65,6 +66,8 @@ data class DriveBackupUiState(
     val conflictTitles: List<String> = emptyList(),
     /** Documents of a project that is not in the user's account. */
     val notLinked: Int = 0,
+    /** Documents of other users of this phone. They are not in [total]. */
+    val foreign: Int = 0,
     /** Cloud projects that are about to be deleted. */
     val deleting: Set<String> = emptySet(),
     val lastBackupAt: Long? = null,
@@ -91,7 +94,7 @@ data class DriveBackupUiState(
     val busy: Boolean get() = activity != null && !waitingForUser
 
     /** Whether "synced" is true of the PDF files too. */
-    val everythingBackedUp: Boolean get() = enabled && total > 0 && backedUp == total
+    val everythingBackedUp: Boolean get() = enabled && total > 0 && backedUp == total && foreign == 0
 }
 
 /** Backup to and restore from the signed-in user's Drive. */
@@ -105,7 +108,7 @@ class DriveBackupViewModel internal constructor(
     private val restorer: DriveRestorer,
     private val authorizer: DriveAuthorizer,
     private val work: DriveBackupWork,
-    private val projects: Flow<List<CloudPdfProject>>,
+    private val projects: Flow<CloudProjectList>,
     private val unmetered: Flow<Boolean>,
     private val projectsTimeoutMs: Long = 10_000
 ) : ViewModel() {
@@ -113,7 +116,7 @@ class DriveBackupViewModel internal constructor(
     /** The user's library as it is on this phone. [absent] are the cloud projects without their PDF here. */
     private class Local(
         val backedUp: Set<Long>, val total: Int, val skipped: Int, val conflicts: List<String>, val gone: Int,
-        val notLinked: Int, val deleting: Set<String>, val absent: Set<String>
+        val notLinked: Int, val foreign: Int, val deleting: Set<String>, val absent: Set<String>
     )
 
     /** The projects that were looked for in Drive, and those of them that have a backup. */
@@ -122,7 +125,7 @@ class DriveBackupViewModel internal constructor(
     private val lookup = MutableStateFlow(Lookup())
 
     // Null until they are known.
-    private val knownProjects = projects.map<List<CloudPdfProject>, List<CloudPdfProject>?> { it }.onStart { emit(null) }
+    private val knownProjects = projects.map<CloudProjectList, CloudProjectList?> { it }.onStart { emit(null) }
 
     private val local = combine(
         repository.allDocuments, driveDao.observe(account.uid), driveDao.observeForeignProjects(account.uid),
@@ -137,6 +140,7 @@ class DriveBackupViewModel internal constructor(
             conflicts = local.conflicts.size,
             conflictTitles = local.conflicts,
             notLinked = local.notLinked,
+            foreign = local.foreign,
             deleting = local.deleting,
             gone = local.gone,
             running = running,
@@ -163,21 +167,42 @@ class DriveBackupViewModel internal constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, DriveBackupUiState(loading = true))
 
+    /** Rows that do not agree with a list of projects the server confirmed. */
+    private class Mismatch(val projectIds: Set<String>, val rows: Set<Pair<String, Boolean>>) {
+        // The same rows need no second look.
+        override fun equals(other: Any?) = other is Mismatch && other.rows == rows
+        override fun hashCode() = rows.hashCode()
+    }
+
+    private val mismatches = combine(projects, driveDao.observe(account.uid)) { list, rows ->
+        val ids = list.projects.map { it.id }.toSet()
+        val differing = rows.filter {
+            !it.state.isDeletion && it.state != BackupState.UNLINKED && (it.state == BackupState.GONE) == (it.projectId in ids)
+        }
+        Mismatch(ids, if (list.confirmed) differing.map { it.projectId to (it.state == BackupState.GONE) }.toSet() else emptySet())
+    }.distinctUntilChanged()
+
     init {
+        viewModelScope.launch {
+            mismatches.collect { if (it.rows.isNotEmpty()) engine.checkProjects(account, it.projectIds) }
+        }
         viewModelScope.launch { local.map { it.absent }.distinctUntilChanged().collect { lookForBackups(it) } }
     }
 
     private fun count(
-        documents: List<PdfDocumentEntity>, rows: List<DriveBackupEntity>, foreign: List<String>, projects: List<CloudPdfProject>?
+        documents: List<PdfDocumentEntity>, rows: List<DriveBackupEntity>, foreign: List<String>, list: CloudProjectList?
     ): Local {
         val rowOf = rows.associateBy { it.projectId }
-        val typeOf = projects?.associate { it.id to it.sourceType }
+        val typeOf = list?.projects?.associate { it.id to it.sourceType }
         val others = foreign.toSet()
         val backedUp = mutableSetOf<Long>()
         val present = mutableSetOf<String>()
         var total = 0
         var skipped = 0
         var notLinked = 0
+        var foreignDocuments = 0
+        // Only then does a missing project mean anything.
+        val confirmedIds = typeOf?.keys?.takeIf { list?.confirmed == true }
         val conflicts = mutableListOf<String>()
         var gone = 0
         for (doc in documents) {
@@ -186,8 +211,10 @@ class DriveBackupViewModel internal constructor(
             val projectId = doc.cloudProjectId
             val row = rowOf[projectId]
             val own = row?.takeIf { it.documentId == doc.id }
-            // Another user's.
-            if (projectId in others || projectId == null && unlinkedKey(doc.id) in others) continue
+            if (projectId in others || projectId == null && unlinkedKey(doc.id) in others) {
+                foreignDocuments++
+                continue
+            }
             if (projectId != null) {
                 if (doc.isFakeTextPdf(typeOf?.get(projectId), linked = own != null)) {
                     // Unless the user wrote it, here and offline. It is still not what the project is.
@@ -198,21 +225,25 @@ class DriveBackupViewModel internal constructor(
             }
             total++
             // Linked by an older version of the app, to a project that is not in this account.
-            if (projectId != null && row == null && typeOf != null && projectId !in typeOf) {
+            if (projectId != null && row == null && confirmedIds != null && projectId !in confirmedIds) {
                 notLinked++
                 continue
             }
             val current = own?.confirmedMd5 != null && own.fingerprint == fileFingerprint(file)
+            // Deleted on another phone: nothing could be restored, even if Drive still has the file. One that
+            // was only just linked may not be in the list yet, but that is not uploaded either.
+            val projectGone = confirmedIds != null && projectId !in confirmedIds &&
+                (own?.state == BackupState.DONE || own?.state == BackupState.CONFLICT)
             when {
+                own?.state == BackupState.GONE || projectGone -> gone++
                 own?.state == BackupState.DONE && current -> backedUp += doc.id
                 own?.state == BackupState.CONFLICT && current -> conflicts += doc.title
-                own?.state == BackupState.GONE -> gone++
                 file.length() > MAX_BACKUP_BYTES -> skipped++
             }
         }
         val deleting = rows.filter { it.state.isDeletion }.map { it.projectId }.toSet()
         val absent = typeOf?.keys.orEmpty() - present - deleting
-        return Local(backedUp, total, skipped, conflicts, gone, notLinked, deleting, absent)
+        return Local(backedUp, total, skipped, conflicts, gone, notLinked, foreignDocuments, deleting, absent)
     }
 
     /** Finds out which of the projects that are not on this phone have a backup. Never asks for anything. */
@@ -231,7 +262,7 @@ class DriveBackupViewModel internal constructor(
 
     /** Without those that are about to be deleted. Offline they may never come. */
     private suspend fun currentProjects(): List<CloudPdfProject> {
-        val all = withTimeoutOrNull(projectsTimeoutMs) { projects.first() } ?: throw IOException("Projects not known")
+        val all = withTimeoutOrNull(projectsTimeoutMs) { projects.first() }?.projects ?: throw IOException("Projects not known")
         val deleting = local.first().deleting
         return all.filter { it.id !in deleting }
     }
@@ -335,7 +366,7 @@ class DriveBackupViewModel internal constructor(
         context: Context,
         private val account: DriveAccount,
         private val repository: PdfRepository,
-        private val projects: Flow<List<CloudPdfProject>>
+        private val projects: Flow<CloudProjectList>
     ) : ViewModelProvider.Factory {
         private val app = context.applicationContext
 

@@ -15,6 +15,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -110,14 +112,17 @@ class CloudSyncRepository(
         }
     }
 
-    fun observeProjects(userId: String): Flow<List<CloudPdfProject>> = flow {
+    fun observeProjects(userId: String): Flow<CloudProjectList> = flow {
         require(userId.isNotBlank()) { "User ID must not be blank" }
         val colRef = db.collection("users").document(userId).collection("projects")
         emitAll(
-            colRef.snapshots()
+            // With metadata, or a server answer that equals the cache would not be told.
+            colRef.snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    snapshot.toObjects(CloudPdfProject::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val projects = snapshot
+                        .toObjects(CloudPdfProject::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                    CloudProjectList(projects, confirmed = !snapshot.metadata.isFromCache)
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -298,10 +303,10 @@ class CloudSyncRepository(
         }
     }
 
-    /** What the project was made as. Null if the user has no such project. */
+    /** What the project was made as. Null if the server says that the user has no such project. */
     suspend fun sourceTypeOf(userId: String, projectId: String): String? =
         db.collection("users").document(requireMatchingUid(userId)).collection("projects").document(projectId)
-            .get().await().takeIf { it.exists() }?.let { it.getString("sourceType") ?: PdfSourceType.CREATED.name }
+            .get(Source.SERVER).await().takeIf { it.exists() }?.let { it.getString("sourceType") ?: PdfSourceType.CREATED.name }
 
     suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
         return try {

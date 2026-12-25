@@ -100,6 +100,14 @@ class DriveBackupSectionTest {
     }
 
     @Test
+    fun documentsOfAnotherAccount_areNamed_andPreventSynced() {
+        show(on.copy(total = 2, skipped = 0, foreign = 3))
+        text(s.driveForeign(3)).assertExists()
+        text(s.cloudSynced).assertDoesNotExist()
+        text(s.cloudInfoSynced).assertExists()
+    }
+
+    @Test
     fun aMissingPermission_comesWithAButton() {
         show(on.copy(problem = DriveProblem.NEEDS_PERMISSION))
         text(s.driveNeedsPermission).assertExists()

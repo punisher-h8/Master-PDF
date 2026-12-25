@@ -80,3 +80,9 @@ data class CloudBookmark(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+/**
+ * The user's cloud projects. Only a list that Firestore's server has [confirmed] says that a project does not
+ * exist: one from the cache may lack some.
+ */
+data class CloudProjectList(val projects: List<CloudPdfProject>, val confirmed: Boolean)
