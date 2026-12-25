@@ -4,7 +4,7 @@ using Makaretu.Dns;
 namespace MasterPdfSync.Core;
 
 /// <summary>Lets phones find the server on the LAN when the PC's address has changed.</summary>
-public sealed class MdnsAdvertiser : IDisposable
+public sealed class MdnsAdvertiser : IAdvertiser, IDisposable
 {
     private const string ServiceType = "_masterpdfsync._tcp";
 

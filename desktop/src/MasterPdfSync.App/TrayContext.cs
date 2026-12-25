@@ -54,7 +54,7 @@ internal sealed class TrayContext : ApplicationContext
 
         _form = new MainForm();
         _ui = SynchronizationContext.Current!; // Installed by the first control.
-        _form.ShowAutostart(canAutostart && Autostart.IsEnabled, canAutostart);
+        _form.ShowAutostart(canAutostart && new Autostart(Environment.ProcessPath!).IsEnabled, canAutostart);
         if (damaged.Count > 0) _form.ShowNotice(UiText.RecoveryNotice(damaged));
         _form.NewCodeRequested += () =>
         {
@@ -65,7 +65,7 @@ internal sealed class TrayContext : ApplicationContext
         _form.OpenFolderRequested += OpenFolder;
         _form.AutostartChanged += enabled =>
         {
-            if (!Guard(() => Autostart.Set(enabled))) _form.ShowAutostart(!enabled, changeable: true);
+            if (!Guard(() => new Autostart(Environment.ProcessPath!).Set(enabled))) _form.ShowAutostart(!enabled, changeable: true);
         };
         _form.UnlinkRequested += id => Guard(() => _devices.Remove(id));
         _form.VisibleChanged += (_, _) => RefreshQr();

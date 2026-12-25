@@ -54,7 +54,7 @@ internal static class Program
     {
         try
         {
-            if (firstRun || Autostart.IsEnabled) Autostart.Set(true); // Also follows the exe if it was moved.
+            new Autostart(Environment.ProcessPath!).Refresh(firstRun);
         }
         catch (Exception)
         {

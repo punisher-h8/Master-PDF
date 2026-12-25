@@ -23,6 +23,7 @@ public partial class FileStore
     // Held while the folder and the registry are changed or compared, so two uploads cannot pick the same
     // name and a listing never sees a phone file before it is registered.
     private readonly Lock _gate = new();
+    private bool _closed;
 
     /// <param name="isPaired">Whether the phone with this deviceId is still paired.</param>
     public FileStore(SyncPaths paths, FileRegistry registry, Func<string, bool> isPaired)
@@ -38,13 +39,22 @@ public partial class FileStore
     /// <summary>A phone file was written: deviceId and path relative to the files folder.</summary>
     public event Action<string, string>? Received;
 
+    /// <summary>
+    /// Ends the use of the folder and the registry, once what is being done with them is done. A request that
+    /// is still running finds the folder missing.
+    /// </summary>
+    internal void Close()
+    {
+        lock (_gate) _closed = true;
+    }
+
     public async Task<ReceiveResult> ReceiveAsync(string deviceId, ItemKind kind, string itemKey, string suggestedTitle,
         string expectedSha256, Stream body, long? contentLength, CancellationToken ct)
     {
         if (contentLength > MaxBytes) return ReceiveResult.TooLarge;
 
         // Staged beside the target, so the final move is a rename even when Documents is on another drive.
-        RequireFolder();
+        lock (_gate) RequireFolder();
         var folder = kind == ItemKind.Pdf ? _paths.FilesDir : _paths.ImagesDir;
         if (kind == ItemKind.Image) Directory.CreateDirectory(folder);
         var temp = StagingPath(folder);
@@ -94,6 +104,7 @@ public partial class FileStore
             ct.ThrowIfCancellationRequested();
             lock (_gate)
             {
+                RequireFolder();
                 FollowPhoneFiles(); // A phone file just deleted must not leave its registration to this one.
                 var name = FreeName(_paths.FilesDir, source.Name);
                 File.SetAttributes(temp, FileAttributes.Normal); // The hidden flag would move with the file.
@@ -150,6 +161,7 @@ public partial class FileStore
     private (ReceiveResult, string relativePath) Commit(string temp, string sha, string deviceId, ItemKind kind,
         string itemKey, string title)
     {
+        RequireFolder();
         FollowPhoneFiles();
         var owned = _registry.All().FirstOrDefault(e => e.Origin == deviceId && e.OwnerItemKey == itemKey
             && KindOf(e) == kind);

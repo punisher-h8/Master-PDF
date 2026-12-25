@@ -12,7 +12,11 @@ public static class StateRecovery
     /// Call before the stores are opened. Returns the names of the state files that were damaged. A file that
     /// cannot be opened at all (locked, say) is not damaged: that exception is left to the caller.
     /// </summary>
-    public static IReadOnlyList<string> Run(SyncPaths paths)
+    public static IReadOnlyList<string> Run(SyncPaths paths) =>
+        [.. RecoverLink(paths), .. RecoverRegistry(paths) ? ["registry.json"] : Array.Empty<string>()];
+
+    /// <summary>The certificate and the phones. The files folder is not needed.</summary>
+    internal static IReadOnlyList<string> RecoverLink(SyncPaths paths)
     {
         var damaged = new List<string>();
         var certificate = Path.Combine(paths.StateDir, "cert.bin");
@@ -28,17 +32,30 @@ public static class StateRecovery
             File.Move(devices, BackupPath(devices));
             damaged.Add("devices.json");
         }
-
-        var registry = Path.Combine(paths.StateDir, "registry.json");
-        if (File.Exists(registry) && !Loads(() => LoadRegistry(registry)))
-        {
-            // Copied and then overwritten: a missing registry would offer phone files to phones as PC files.
-            File.Copy(registry, BackupPath(registry));
-            FileRegistry.Write(registry, PdfsOfUnknownOrigin(paths));
-            damaged.Add("registry.json");
-        }
         return damaged;
     }
+
+    internal static bool IsRegistryDamaged(SyncPaths paths)
+    {
+        var registry = RegistryPath(paths);
+        return File.Exists(registry) && !Loads(() => LoadRegistry(registry));
+    }
+
+    /// <summary>
+    /// Call with the files folder in place, as its files are what a lost registry is rebuilt from. Returns
+    /// whether that was needed.
+    /// </summary>
+    internal static bool RecoverRegistry(SyncPaths paths)
+    {
+        if (!IsRegistryDamaged(paths)) return false;
+        var registry = RegistryPath(paths);
+        // Copied and then overwritten: a missing registry would offer phone files to phones as PC files.
+        File.Copy(registry, BackupPath(registry));
+        FileRegistry.Write(registry, PdfsOfUnknownOrigin(paths));
+        return true;
+    }
+
+    private static string RegistryPath(SyncPaths paths) => Path.Combine(paths.StateDir, "registry.json");
 
     private static bool Loads(Action load)
     {

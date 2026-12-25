@@ -188,8 +188,10 @@ public partial class FileStore
     }
 
     // A first start makes the folder. After that, one that is not there is missing and never replaced.
+    // The caller holds the gate.
     private void RequireFolder()
     {
+        if (_closed) throw new SyncFolderMissingException(_paths.FilesDir);
         if (Directory.Exists(_paths.FilesDir)) return;
         if (!_paths.CreateFilesDir || !_registry.IsEmpty) throw new SyncFolderMissingException(_paths.FilesDir);
         Directory.CreateDirectory(_paths.FilesDir);
