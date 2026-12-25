@@ -1732,8 +1732,18 @@ object PdfEngine {
      * flattens alpha onto white) -> crop -> rotation -> filter. Only [decode] differs (the size
      * rule). Returns null if the page cannot be read; the decoded source is recycled here.
      */
-    internal fun renderScanPage(item: ScannedPageItem, decode: () -> Bitmap?): Bitmap? {
+    internal fun renderScanPage(
+        item: ScannedPageItem,
+        checkpoint: () -> Unit = {},
+        decode: () -> Bitmap?
+    ): Bitmap? {
         val raw = decode() ?: return null
+        try {
+            checkpoint() // throws if the caller was cancelled: stop before the heavy stages
+        } catch (t: Throwable) {
+            raw.recycle()
+            throw t
+        }
         val processed = processScannedBitmap(
             raw, item.rotationDegrees, item.filterMode, item.filterIntensityPercent, item.sharpenPercent,
             item.crop, recycleSourceAfterCrop = true
@@ -1747,8 +1757,13 @@ object PdfEngine {
      * Rotation is applied inside it, so callers must not rotate the result. Blocking; call off
      * the main thread. Null if the image cannot be read.
      */
-    fun renderScanPreview(context: Context, item: ScannedPageItem, maxSide: Int = 1400): Bitmap? =
-        renderScanPage(item) { decodePreviewSource(context, item.uri, maxSide) }
+    fun renderScanPreview(
+        context: Context,
+        item: ScannedPageItem,
+        maxSide: Int = 1400,
+        checkpoint: () -> Unit = {}
+    ): Bitmap? =
+        renderScanPage(item, checkpoint) { decodePreviewSource(context, item.uri, maxSide) }
 
     fun mergePdfs(
         context: Context,

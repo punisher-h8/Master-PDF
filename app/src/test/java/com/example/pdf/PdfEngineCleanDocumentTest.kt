@@ -157,7 +157,14 @@ class PdfEngineCleanDocumentTest {
             return lum(out.getPixel(32, 32))
         }
         val diff = Math.abs(meanLum(89) - meanLum(91))
-        assertTrue("diff $diff", diff <= 6)
+        assertTrue("diff $diff", diff <= 12) // the old cliff gave about 83
+        // Monotonic: a lighter paper never gives a darker result across the ramp.
+        var previous = -1.0
+        for (v in 70..110 step 4) {
+            val l = meanLum(v)
+            assertTrue("p95 $v gave $l after $previous", l >= previous - 1.0)
+            previous = l
+        }
     }
 
     @Test

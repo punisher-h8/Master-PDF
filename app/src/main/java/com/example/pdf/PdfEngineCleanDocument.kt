@@ -68,6 +68,10 @@ internal fun PdfEngine.processCleanStage(
     val intensity = intensityPercent.coerceIn(0, 100)
     val base: Bitmap = if (rotated === source) {
         source
+    } else if (rotated.isMutable && rotated.config == Bitmap.Config.ARGB_8888 && canReadPixels(rotated)) {
+        // `rotated` is a bitmap processScannedBitmap just made (never `source`, checked above),
+        // already readable and writable: it is the in-place base, so no second full-size copy.
+        rotated
     } else {
         val copy = Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
         Canvas(copy).drawBitmap(rotated, 0f, 0f, null)
@@ -87,6 +91,14 @@ internal fun PdfEngine.processCleanStage(
     if (intensity < 100) cleanBlendInPlace(base, dest, intensity)
     if (own) base.recycle()
     return dest
+}
+
+/** Some bitmaps (Robolectric's rotated ones) are not readable with getPixels: then copy. */
+private fun canReadPixels(bitmap: Bitmap): Boolean = try {
+    bitmap.getPixels(IntArray(1), 0, 1, 0, 0, 1, 1)
+    true
+} catch (_: Throwable) {
+    false
 }
 
 /** dest = original * (100 - pct) + dest * pct, row by row, in place on [dest]. */

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -66,9 +67,19 @@ internal data class PreviewKey(
 internal fun shouldDebouncePreview(shown: PreviewKey?, next: PreviewKey): Boolean =
     shown != null && shown.sameLook(next)
 
-/** The processed bitmap stays on screen while a new look of the SAME page is computed. */
+/**
+ * The processed bitmap stays on screen while a new filter, intensity or sharpness of the SAME
+ * page, crop and rotation is computed. A rotation or crop change never shows the old bitmap.
+ */
 internal fun canShowProcessed(shown: PreviewKey?, current: PreviewKey): Boolean =
-    shown != null && shown.samePage(current)
+    shown != null && shown.samePage(current) && shown.rotationDegrees == current.rotationDegrees
+
+/**
+ * A failed render of a look other than the shown one drops the shown bitmap, so the screen
+ * never keeps showing an old filter while the export would apply the new one.
+ */
+internal fun keepShownAfterFailure(shown: PreviewKey?, failedKey: PreviewKey): Boolean =
+    shown != null && shown == failedKey
 
 internal enum class PreviewContent { PROCESSED, PHOTO, PROGRESS, FAILED }
 
@@ -89,22 +100,32 @@ private fun ScannedPageItem.previewKey() = PreviewKey(
 )
 
 /** One render at a time: each one holds tens of MB (decode, scaled copy, filter temporaries). */
-private val renderLock = Mutex()
+@Volatile
+private var renderLock = Mutex()
+
+/** Tests only: forgets a render orphaned by an earlier test so it cannot block the next one. */
+internal fun resetPreviewQueueForTests() {
+    renderLock = Mutex()
+}
 
 /**
  * Renders on the default dispatcher, one at a time. A superseded job that is still waiting for
  * its turn leaves at once (the lock is cancellable and the check follows it). Any failure,
- * including running out of memory, gives null so the placeholder stays; nothing is logged.
+ * including running out of memory, gives null so the placeholder stays; only the exception class name is logged.
  */
 private suspend fun renderPreview(context: Context, item: ScannedPageItem): Bitmap? =
     withContext(Dispatchers.Default) {
+        val scope = this
         renderLock.withLock {
             ensureActive()
             try {
-                PdfEngine.renderScanPreview(context, item)
+                // Checks between decode and filter let a superseded render stop early.
+                PdfEngine.renderScanPreview(context, item, checkpoint = { scope.ensureActive() })
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                // Class name only: never a page name, uri or image data.
+                Log.w("ScanPagePreview", "preview render failed: ${t.javaClass.simpleName}")
                 null
             }
         }
@@ -141,7 +162,11 @@ fun ScanPagePreview(
         if (shouldDebouncePreview(shown?.first, key)) delay(PREVIEW_DEBOUNCE_MS)
         val bitmap = renderPreview(context, item)
         failed = if (bitmap == null) key else null
-        if (bitmap != null) shown = key to bitmap.asImageBitmap()
+        if (bitmap != null) {
+            shown = key to bitmap.asImageBitmap()
+        } else if (!keepShownAfterFailure(shown?.first, key)) {
+            shown = null
+        }
     }
 
     val current = shown

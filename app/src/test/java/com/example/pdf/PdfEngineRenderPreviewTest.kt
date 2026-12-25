@@ -61,13 +61,8 @@ class PdfEngineRenderPreviewTest {
     private fun assertSamePixels(expected: Bitmap, actual: Bitmap, label: String) {
         assertEquals("$label width", expected.width, actual.width)
         assertEquals("$label height", expected.height, actual.height)
-        var i = 0
-        val total = expected.width * expected.height
-        while (i < total) {
-            val x = i % expected.width
-            val y = i / expected.width
+        for (y in 0 until expected.height) for (x in 0 until expected.width) {
             assertEquals("$label pixel ($x,$y)", expected.getPixel(x, y), actual.getPixel(x, y))
-            i += 7
         }
     }
 
@@ -183,6 +178,50 @@ class PdfEngineRenderPreviewTest {
         assertTrue(!com.example.ui.screens.shouldDebouncePreview(shown, key(mode = ScanFilterMode.MAGIC_SCAN)))
         assertTrue(!com.example.ui.screens.shouldDebouncePreview(shown, key(rot = 90)))
         assertTrue(!com.example.ui.screens.shouldDebouncePreview(shown, key(uri = "b")))
+    }
+
+    @Test
+    fun `a rotation or crop change never shows the old bitmap`() {
+        val shown = key()
+        assertTrue(!com.example.ui.screens.canShowProcessed(shown, key(rot = 90)))
+        assertTrue(com.example.ui.screens.canShowProcessed(shown, key(mode = ScanFilterMode.BLACK_WHITE)))
+    }
+
+    @Test
+    fun `a failed render of another look clears the shown bitmap`() {
+        val shown = key()
+        assertTrue(!com.example.ui.screens.keepShownAfterFailure(shown, key(mode = ScanFilterMode.BLACK_WHITE)))
+        assertTrue(!com.example.ui.screens.keepShownAfterFailure(shown, key(intensity = 40)))
+        assertTrue(!com.example.ui.screens.keepShownAfterFailure(null, key()))
+        assertTrue(com.example.ui.screens.keepShownAfterFailure(shown, key()))
+    }
+
+    @Test
+    fun `the clean filter on a rotated page never writes into the callers source`() {
+        val src = page()
+        val before = IntArray(src.width * src.height).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }
+        for (intensity in listOf(100, 50, 0)) {
+            val out = PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.CLEAN, intensity, 0)
+            assertEquals(src.height, out.width)
+            assertTrue(!src.isRecycled)
+            val after = IntArray(before.size).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }
+            assertTrue("source changed at intensity $intensity", before.contentEquals(after))
+            out.recycle()
+        }
+    }
+
+    @Test
+    fun `a cancelled render stops before the filter and recycles the decode`() {
+        val uri = jpeg("rp_cancel.jpg", page())
+        var stopped = false
+        try {
+            PdfEngine.renderScanPreview(context, item(uri, ScanFilterMode.CLEAN), 400) {
+                throw java.util.concurrent.CancellationException("test")
+            }
+        } catch (_: java.util.concurrent.CancellationException) {
+            stopped = true
+        }
+        assertTrue(stopped)
     }
 
     @Test

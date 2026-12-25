@@ -39,6 +39,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import org.junit.Assert.assertEquals
 import org.junit.Rule
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -59,6 +60,10 @@ class CropAfterImportTest {
     val compose = createComposeRule()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+
+    // A preview render orphaned by an earlier test must not hold the process-wide render queue.
+    @Before
+    fun freshPreviewQueue() = com.example.ui.screens.resetPreviewQueueForTests()
 
     private fun photos(count: Int): List<Uri> = List(count) { i ->
         val file = File(context.cacheDir, "import_$i.png")
