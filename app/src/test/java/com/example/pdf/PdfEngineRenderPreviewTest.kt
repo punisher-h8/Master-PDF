@@ -1,0 +1,134 @@
+package com.example.pdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.ScanFilterMode
+import com.example.data.ScannedPageItem
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.io.FileOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PdfEngineRenderPreviewTest {
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+
+    /** 600x800: a grey-ish gradient with some dark "ink" strokes and a coloured stamp. */
+    private fun page(): Bitmap {
+        val w = 600
+        val h = 800
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) for (x in 0 until w) {
+            val v = 150 + (x * 90 / w) + (y * 10 / h)
+            var c = Color.rgb(v, v, v)
+            if (y % 60 in 20..24 && x in 60..540) c = Color.rgb(25, 25, 30)
+            if (x in 450..520 && y in 650..720) c = Color.rgb(200, 30, 40)
+            bmp.setPixel(x, y, c)
+        }
+        return bmp
+    }
+
+    private fun jpeg(name: String, bmp: Bitmap): Uri {
+        val file = File(context.cacheDir, name)
+        FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        return Uri.fromFile(file)
+    }
+
+    private fun item(
+        uri: Uri,
+        mode: ScanFilterMode,
+        rotation: Int = 0,
+        intensity: Int = 100,
+        sharpen: Int = 0
+    ) = ScannedPageItem("p", uri, rotation, mode, intensity, sharpen)
+
+    private fun assertSamePixels(expected: Bitmap, actual: Bitmap, label: String) {
+        assertEquals("$label width", expected.width, actual.width)
+        assertEquals("$label height", expected.height, actual.height)
+        var i = 0
+        val total = expected.width * expected.height
+        while (i < total) {
+            val x = i % expected.width
+            val y = i / expected.width
+            assertEquals("$label pixel ($x,$y)", expected.getPixel(x, y), actual.getPixel(x, y))
+            i += 7
+        }
+    }
+
+    @Test
+    fun `preview equals the export pipeline for every filter`() {
+        val uri = jpeg("rp_all.jpg", page())
+        for (mode in ScanFilterMode.values()) {
+            val it = item(uri, mode, intensity = 80, sharpen = 30)
+            val preview = PdfEngine.renderScanPreview(context, it, maxSide = 400)
+            assertNotNull(mode.name, preview)
+            assertTrue("$mode longest side", maxOf(preview!!.width, preview.height) <= 400)
+            val src = PdfEngine.decodePreviewSource(context, uri, 400)!!
+            val expected = PdfEngine.processScannedBitmap(src, 0, mode, 80, 30)
+            assertSamePixels(expected, preview, mode.name)
+        }
+    }
+
+    @Test
+    fun `rotation by 90 swaps the dimensions and is applied once`() {
+        val uri = jpeg("rp_rot.jpg", page())
+        val plain = PdfEngine.renderScanPreview(context, item(uri, ScanFilterMode.ORIGINAL), 400)!!
+        val rotated = PdfEngine.renderScanPreview(context, item(uri, ScanFilterMode.ORIGINAL, rotation = 90), 400)!!
+        assertEquals(plain.width, rotated.height)
+        assertEquals(plain.height, rotated.width)
+        val src = PdfEngine.decodePreviewSource(context, uri, 400)!!
+        assertSamePixels(
+            PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.ORIGINAL, 100, 0), rotated, "rot90"
+        )
+    }
+
+    @Test
+    fun `a missing file gives null`() {
+        val missing = Uri.fromFile(File(context.cacheDir, "rp_missing.jpg"))
+        assertNull(PdfEngine.renderScanPreview(context, item(missing, ScanFilterMode.CLEAN)))
+    }
+
+    @Test
+    fun `intensity 0 and sharpness 0 give the unfiltered pixels`() {
+        val uri = jpeg("rp_zero.jpg", page())
+        val src = PdfEngine.decodePreviewSource(context, uri, 400)!!
+        for (mode in ScanFilterMode.values()) {
+            val preview = PdfEngine.renderScanPreview(
+                context, item(uri, mode, intensity = 0, sharpen = 0), 400
+            )!!
+            assertSamePixels(src, preview, "zero ${mode.name}")
+        }
+    }
+
+    @Test
+    fun `transparent pixels of a PNG come out white not black in every filter`() {
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888) // all (0,0,0,0)
+        for (y in 0 until 20) for (x in 0 until 64) bmp.setPixel(x, y, Color.rgb(30, 30, 30))
+        val file = File(context.cacheDir, "rp_alpha.png")
+        FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val uri = Uri.fromFile(file)
+        val flat = PdfEngine.decodeSampledBitmap(context, uri, 1650, 2250)!!
+        assertEquals(Color.WHITE, flat.getPixel(32, 50))
+        for (mode in ScanFilterMode.values()) {
+            val out = PdfEngine.renderScanPreview(context, item(uri, mode), 400)!!
+            val c = out.getPixel(32, 55)
+            assertTrue(
+                "$mode transparent area should be light, got ${Integer.toHexString(c)}",
+                Color.red(c) > 200 && Color.green(c) > 200 && Color.blue(c) > 200
+            )
+        }
+    }
+}

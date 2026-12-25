@@ -371,14 +371,6 @@ fun DocumentScannerScreen(
             } else {
                 // Live Filtered Preview Stage
                 item {
-                    val composeMatrix = remember(activePage.filterMode, activePage.filterIntensityPercent) {
-                        ColorMatrix(
-                            PdfEngine.lerpColorMatrix(
-                                PdfEngine.scanFilterColorMatrix(activePage.filterMode),
-                                activePage.filterIntensityPercent
-                            ).array
-                        )
-                    }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
@@ -480,16 +472,10 @@ fun DocumentScannerScreen(
                                     .background(MaterialTheme.colorScheme.surface),
                                 contentAlignment = Alignment.Center
                             ) {
-                                AsyncImage(
-                                    model = activePage.uri,
+                                ScanPagePreview(
+                                    item = activePage,
                                     contentDescription = "${strings.onPageLabel} ${safeActiveIndex + 1}",
-                                    contentScale = ContentScale.Fit,
-                                    colorFilter = ColorFilter.colorMatrix(composeMatrix),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            rotationZ = activePage.rotationDegrees.toFloat()
-                                        }
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
                         }

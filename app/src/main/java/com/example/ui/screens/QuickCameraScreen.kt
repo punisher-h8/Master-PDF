@@ -356,14 +356,6 @@ fun QuickCameraScreen(
                     onShutterClick = triggerCameraCapture
                 )
             } else {
-                val composeMatrix = remember(activePage.filterMode, activePage.filterIntensityPercent) {
-                    ColorMatrix(
-                        PdfEngine.lerpColorMatrix(
-                            PdfEngine.scanFilterColorMatrix(activePage.filterMode),
-                            activePage.filterIntensityPercent
-                        ).array
-                    )
-                }
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(
@@ -436,16 +428,10 @@ fun QuickCameraScreen(
                                 .background(MaterialTheme.colorScheme.surface),
                             contentAlignment = Alignment.Center
                         ) {
-                            AsyncImage(
-                                model = activePage.uri,
+                            ScanPagePreview(
+                                item = activePage,
                                 contentDescription = "${strings.onPageLabel} ${safeIndex + 1}",
-                                contentScale = ContentScale.Fit,
-                                colorFilter = ColorFilter.colorMatrix(composeMatrix),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        rotationZ = activePage.rotationDegrees.toFloat()
-                                    }
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
 
