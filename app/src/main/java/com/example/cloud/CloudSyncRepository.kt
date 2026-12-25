@@ -303,10 +303,10 @@ class CloudSyncRepository(
         }
     }
 
-    /** What the project was made as. Null if the server says that the user has no such project. */
-    suspend fun sourceTypeOf(userId: String, projectId: String): String? =
+    /** What the project was made as. Null if the server, or the cache, says that the user has no such project. */
+    suspend fun sourceTypeOf(userId: String, projectId: String, from: Source = Source.SERVER): String? =
         db.collection("users").document(requireMatchingUid(userId)).collection("projects").document(projectId)
-            .get(Source.SERVER).await().takeIf { it.exists() }?.let { it.getString("sourceType") ?: PdfSourceType.CREATED.name }
+            .get(from).await().takeIf { it.exists() }?.let { it.getString("sourceType") ?: PdfSourceType.CREATED.name }
 
     suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
         return try {

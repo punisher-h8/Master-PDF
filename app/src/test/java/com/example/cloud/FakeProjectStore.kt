@@ -11,6 +11,8 @@ class FakeProjectStore : CloudProjectStore {
     /** What each user's projects were made as. */
     val projects = LinkedHashMap<Pair<String, String>, String>()
     val saved = mutableListOf<Pair<String, Long>>()
+    /** Every deletion asked for. Offline, Firestore keeps it and carries it out later. */
+    val deletions = mutableListOf<String>()
     val annotations = LinkedHashMap<String, Map<Int, List<InkStroke>>>()
 
     /** Thrown by everything while set. */
@@ -35,6 +37,11 @@ class FakeProjectStore : CloudProjectStore {
         return projects[uid to projectId]
     }
 
+    /** What this phone remembers of the projects, also while the cloud is down. */
+    val remembered = mutableMapOf<Pair<String, String>, String>()
+
+    override suspend fun rememberedSourceTypeOf(uid: String, projectId: String): String? = remembered[uid to projectId]
+
     override suspend fun save(
         uid: String, projectId: String, doc: PdfDocumentEntity,
         paperStyle: PaperStyle?, pageSize: PageSizePreset?, watermarkText: String?
@@ -54,6 +61,7 @@ class FakeProjectStore : CloudProjectStore {
 
     override suspend fun delete(uid: String, projectId: String) {
         onDelete()
+        deletions += projectId
         down?.let { throw it }
         projects.remove(uid to projectId)
     }

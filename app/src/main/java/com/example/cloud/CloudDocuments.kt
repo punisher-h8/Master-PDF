@@ -183,7 +183,8 @@ class CloudDocuments(
         val type = try {
             sourceTypeOf(uid, projectId)
         } catch (e: CloudUnreachableException) {
-            return unknown
+            // Only the type matters here, and that never changes.
+            store.rememberedSourceTypeOf(uid, projectId) ?: return unknown
         } catch (e: CloudRefusedException) {
             return unknown
         }

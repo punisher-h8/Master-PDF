@@ -232,6 +232,21 @@ class CloudDocumentsTest {
     }
 
     @Test
+    fun offline_aRememberedProject_isDeletedWithItsDocument() = runBlocking {
+        prefs.clearDriveBackup("alice")
+        val text = add("p1", claim = false, type = "CREATED")
+        val scan = add("p2", claim = false, type = "CREATED")
+        val unknown = add("p3", claim = false, type = "CREATED")
+        store.remembered["alice" to "p1"] = "CREATED"
+        store.remembered["alice" to "p2"] = "SCANNED"
+        store.down = IOException("offline")
+        for (doc in listOf(text, scan, unknown)) cloud.deleteDocument("alice", doc)
+        // The made-up PDF of a scan, and one nothing is known of, leave their projects alone.
+        assertEquals(listOf("p1"), store.deletions)
+        assertFalse(exists(text) || exists(scan) || exists(unknown))
+    }
+
+    @Test
     fun withoutAnyBackup_noDeletionIsRemembered() = runBlocking {
         prefs.clearDriveBackup("alice")
         val doc = add("p1")

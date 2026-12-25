@@ -5,6 +5,7 @@ import com.example.data.PageSizePreset
 import com.example.data.PaperStyle
 import com.example.data.PdfDocumentEntity
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -21,6 +22,9 @@ class CloudUnreachableException : IOException("The cloud cannot be reached")
 interface CloudProjectStore {
     /** What the project was made as, a name of `PdfSourceType`. Null if the user has no such project. */
     suspend fun sourceTypeOf(uid: String, projectId: String): String?
+
+    /** The same as this phone last saw it, without asking the cloud. Null says nothing: it may still exist. */
+    suspend fun rememberedSourceTypeOf(uid: String, projectId: String): String?
 
     /** Creates or updates the project of [doc]. Throws [CloudRefusedException] if that is not accepted. */
     suspend fun save(
@@ -40,6 +44,14 @@ interface CloudProjectStore {
 class FirestoreProjectStore(private val repository: CloudSyncRepository) : CloudProjectStore {
     override suspend fun sourceTypeOf(uid: String, projectId: String): String? =
         limited { repository.sourceTypeOf(uid, projectId) }
+
+    override suspend fun rememberedSourceTypeOf(uid: String, projectId: String): String? = try {
+        limited { repository.sourceTypeOf(uid, projectId, Source.CACHE) }
+    } catch (e: IOException) {
+        null
+    } catch (e: CloudRefusedException) {
+        null
+    }
 
     override suspend fun save(
         uid: String,
