@@ -67,7 +67,9 @@ class PcSyncEngine internal constructor(
             PcSyncClient(link, endpoint, app, PcDiscovery.OTHER_PORT_CONNECT_TIMEOUT_MS, STATUS_READ_TIMEOUT_MS)
         }
         client.probe()
-    }
+    },
+    /** How long trying a typed address may take altogether. */
+    private val addressLimitMs: Long = 20_000
 ) {
     constructor(
         context: Context,
@@ -145,17 +147,25 @@ class PcSyncEngine internal constructor(
         val link = prefs.pcLinkFlow.first() ?: return@withContext AddressResult.NO_ANSWER
         if (lanNetwork(app) == null) return@withContext AddressResult.NO_WIFI
         var otherDevice = false
-        for ((index, endpoint) in address.endpoints(link.port).withIndex()) {
-            val answer = probe(link, endpoint, index > 0)
-            if (answer == PcProbe.PAIRED || answer == PcProbe.UNAUTHORIZED) {
-                prefs.setPcLastEndpoint(link.fingerprintHex, endpoint.host, endpoint.port)
-                if (answer == PcProbe.PAIRED) return@withContext AddressResult.SAVED
-                prefs.setPcRevoked(link.deviceToken)
-                return@withContext AddressResult.REVOKED
+        // Only the asking is cut off, never the saving of what it found.
+        val found = withTimeoutOrNull(addressLimitMs) {
+            for ((index, endpoint) in address.endpoints(link.port).withIndex()) {
+                val answer = probe(link, endpoint, index > 0)
+                if (answer == PcProbe.PAIRED || answer == PcProbe.UNAUTHORIZED) {
+                    return@withTimeoutOrNull endpoint to answer
+                }
+                if (answer == PcProbe.OTHER_DEVICE) otherDevice = true
             }
-            if (answer == PcProbe.OTHER_DEVICE) otherDevice = true
+            null
         }
-        if (otherDevice) AddressResult.OTHER_DEVICE else AddressResult.NO_ANSWER
+        if (found == null) {
+            return@withContext if (otherDevice) AddressResult.OTHER_DEVICE else AddressResult.NO_ANSWER
+        }
+        val (endpoint, answer) = found
+        prefs.setPcLastEndpoint(link.fingerprintHex, endpoint.host, endpoint.port)
+        if (answer == PcProbe.PAIRED) return@withContext AddressResult.SAVED
+        prefs.setPcRevoked(link.deviceToken)
+        AddressResult.REVOKED
     }
 
     /**

@@ -215,9 +215,9 @@ class PcLinkViewModel internal constructor(
             try {
                 val status = engine.checkPc() ?: return@launch
                 // A search that began before the user connected to another address says nothing about it.
-                val now = prefs.pcLinkFlow.first()
-                if (status == PcStatus.UNREACHABLE && now != null &&
-                    (now.lastHost != link.lastHost || now.port != link.port)
+                val current = prefs.pcLinkFlow.first()
+                if (status == PcStatus.UNREACHABLE && current != null &&
+                    (current.lastHost != link.lastHost || current.port != link.port)
                 ) return@launch
                 work.reached(link, status != PcStatus.UNREACHABLE)
                 if (status == PcStatus.OK) {

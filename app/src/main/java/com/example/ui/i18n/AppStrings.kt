@@ -1102,7 +1102,7 @@ object EnglishStrings : AppStrings {
     override val pcLinkAddressEnter = "Enter address"
     override val pcLinkAddressInvalid = "Enter an address on your network, like 192.168.100.3 or 192.168.100.3:53317."
     override val pcLinkAddressOtherDevice = "Another device answered at this address, not your computer. Nothing was changed."
-    override val pcLinkAddressNoAnswer = "Nothing answered at this address. Nothing was changed."
+    override val pcLinkAddressNoAnswer = "Couldn't connect to your computer at this address."
     override val pcLinkAddressSaved = "Connected. The address was saved."
     override val pcLinkConnecting = "Connecting…"
 }
@@ -1552,7 +1552,7 @@ object ArabicStrings : AppStrings {
     override val pcLinkAddressEnter = "أدخل العنوان"
     override val pcLinkAddressInvalid = "أدخل عنوانًا على شبكتك، مثل 192.168.100.3 أو 192.168.100.3:53317."
     override val pcLinkAddressOtherDevice = "ردّ على هذا العنوان جهاز آخر وليس كمبيوترك. لم يتغير شيء."
-    override val pcLinkAddressNoAnswer = "لم يردّ أحد على هذا العنوان. لم يتغير شيء."
+    override val pcLinkAddressNoAnswer = "تعذّر الاتصال بالكمبيوتر على هذا العنوان."
     override val pcLinkAddressSaved = "تم الاتصال وحُفظ العنوان."
     override val pcLinkConnecting = "جارٍ الاتصال…"
 }

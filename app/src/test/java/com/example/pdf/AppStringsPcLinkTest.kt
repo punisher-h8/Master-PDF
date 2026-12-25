@@ -3,6 +3,7 @@ package com.example.pdf
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.ArabicStrings
 import com.example.ui.i18n.EnglishStrings
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -61,6 +62,12 @@ class AppStringsPcLinkTest {
             assertTrue(en[i].isNotBlank())
             assertNotEquals(en[i], ar[i])
         }
+    }
+
+    @Test
+    fun `an address that does not answer as the PC is one plain sentence`() {
+        assertEquals("Couldn't connect to your computer at this address.", EnglishStrings.pcLinkAddressNoAnswer)
+        assertEquals("تعذّر الاتصال بالكمبيوتر على هذا العنوان.", ArabicStrings.pcLinkAddressNoAnswer)
     }
 
     @Test

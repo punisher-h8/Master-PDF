@@ -7,6 +7,7 @@ import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PcLink
 import com.example.data.PdfRepository
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -102,6 +103,17 @@ class PcManualAddressTest {
     }
 
     @Test
+    fun aTypedAddress_survivesALaterSearchThatFindsNothing() {
+        link(saved.copy(qrHosts = emptyList()))
+        assertEquals(AddressResult.SAVED, use())
+        val typed = stored()!!
+        assertEquals("127.0.0.1", typed.lastHost)
+        answer(500)
+        assertNull(runBlocking { PcDiscovery.findReachableEndpoint(context, typed, deadlineMs = 8_000) })
+        assertEquals(typed, stored())
+    }
+
+    @Test
     fun withoutWifi_orWithoutALink_nothingIsTried() {
         noNetwork(context)
         assertEquals(AddressResult.NO_WIFI, use())
@@ -123,7 +135,11 @@ class PcManualAddressPortsTest {
     private val tried = mutableListOf<Pair<Int, Boolean>>()
     private val link = PcLink("Desk", "a".repeat(64), "token", 53320, emptyList(), null, enabled = true, pairedAt = 1L)
 
-    private fun use(address: PcAddress, at: (Int) -> PcProbe): AddressResult = runBlocking {
+    private fun use(
+        address: PcAddress,
+        limitMs: Long = 20_000,
+        at: suspend (Int) -> PcProbe
+    ): AddressResult = runBlocking {
         val database = Room.inMemoryDatabaseBuilder(context, FolioDatabase::class.java).build()
         try {
             val dao = database.pdfDao()
@@ -134,7 +150,8 @@ class PcManualAddressPortsTest {
                 clientFactory = { _, _ -> FakePc() },
                 findEndpoint = { _, _ -> null },
                 content = PcSyncContent(context, repository, dao),
-                probe = { _, endpoint, quick -> tried.add(endpoint.port to quick); at(endpoint.port) }
+                probe = { _, endpoint, quick -> tried.add(endpoint.port to quick); at(endpoint.port) },
+                addressLimitMs = limitMs
             ).useAddress(address)
         } finally {
             database.close()
@@ -157,6 +174,17 @@ class PcManualAddressPortsTest {
         assertEquals(AddressResult.SAVED, result)
         assertEquals(listOf(53320 to false, 53317 to true, 53318 to true, 53319 to true), tried)
         assertEquals(53319, runBlocking { prefs.pcLinkFlow.first() }!!.port)
+    }
+
+    @Test
+    fun theSearchGivesUpAfterItsLimit() {
+        addWifiNetwork(context)
+        val result = use(PcAddress("192.168.1.9", null), limitMs = 300) {
+            if (it == 53320) PcProbe.OTHER_DEVICE else { delay(5_000); PcProbe.PAIRED }
+        }
+        assertEquals(AddressResult.OTHER_DEVICE, result)
+        assertEquals(2, tried.size)
+        assertNull(runBlocking { prefs.pcLinkFlow.first() }!!.lastHost)
     }
 
     @Test
