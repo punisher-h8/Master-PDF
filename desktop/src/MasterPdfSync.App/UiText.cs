@@ -58,9 +58,13 @@ internal static partial class UiText
                 "The sync record could not be read, so it was rebuilt (a copy of the damaged file was kept). Your phones are still linked.");
 
     /// <summary>The balloon for files that arrived.</summary>
-    public static string Arrived(int count, string from) => Arabic
-        ? $"{(IsFew(count) ? "وصلت" : "وصل")} {Files(count)} من {from}"
-        : $"{Files(count)} arrived from {from}";
+    public static string Arrived(int count, params IEnumerable<string> phones)
+    {
+        var from = string.Join(ListSeparator, phones.Select(InText));
+        return Arabic
+            ? $"{(IsFew(count) ? "وصلت" : "وصل")} {Files(count)} من {from}"
+            : $"{Files(count)} arrived from {from}";
+    }
 
     /// <summary>"3 files". In Arabic the noun follows the number.</summary>
     private static string Files(int count) => Arabic

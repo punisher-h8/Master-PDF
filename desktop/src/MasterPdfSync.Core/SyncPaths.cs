@@ -9,6 +9,12 @@ public record SyncPaths(string StateDir, string FilesDir)
     /// </summary>
     public bool CreateFilesDir { get; init; } = true;
 
+    /// <summary>
+    /// Whether this is the folder used unless the user chooses another. It is still the same one after Windows
+    /// has moved the user's documents.
+    /// </summary>
+    public bool IsDefault { get; init; }
+
     public string ImagesDir => Path.Combine(FilesDir, "Images");
 
     public static SyncPaths Default() => new(
@@ -22,5 +28,14 @@ public record SyncPaths(string StateDir, string FilesDir)
             StringComparison.OrdinalIgnoreCase);
 }
 
-/// <summary>The files folder is not there: a drive was removed, say. Its files do not count as deleted.</summary>
+/// <summary>
+/// The files folder is not there: a drive was removed, say, or another one is in its place. Its files do not
+/// count as deleted.
+/// </summary>
 public class SyncFolderMissingException(string folder) : IOException($"The folder is missing: {folder}");
+
+/// <summary>A file cannot be read now, being open in another program for example, but has to be.</summary>
+public class FileUnreadableException(string fileName) : IOException($"The file cannot be read: {fileName}")
+{
+    public string FileName => fileName;
+}

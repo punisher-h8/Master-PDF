@@ -275,7 +275,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         var response = await _client.SendAsync(Put(sha: Sha([1, 2, 3])));
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
-        Assert.Empty(Directory.GetFiles(_temp.Paths.FilesDir));
+        Assert.Empty(TempState.FilesIn(_temp.Paths.FilesDir));
     }
 
     [Theory]
@@ -330,7 +330,7 @@ public sealed class SyncApiTests : IAsyncLifetime
         var response = await _client.SendAsync(Put());
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
-        Assert.Empty(Directory.GetFiles(_temp.Paths.FilesDir));
+        Assert.Empty(TempState.FilesIn(_temp.Paths.FilesDir));
     }
 
     [Fact]

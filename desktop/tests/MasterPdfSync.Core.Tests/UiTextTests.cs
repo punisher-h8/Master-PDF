@@ -45,7 +45,7 @@ public sealed class UiTextTests : IDisposable
     {
         UiText.Arabic = true;
 
-        Assert.Equal(expected, UiText.Arrived(count, "X"));
+        Assert.Equal(expected.Replace("X", UiText.InText("X")), UiText.Arrived(count, "X"));
     }
 
     [Theory]
@@ -55,7 +55,7 @@ public sealed class UiTextTests : IDisposable
     {
         UiText.Arabic = false;
 
-        Assert.Equal(expected, UiText.Arrived(count, "X"));
+        Assert.Equal(expected.Replace("X", UiText.InText("X")), UiText.Arrived(count, "X"));
     }
 
     [Theory]
@@ -119,12 +119,12 @@ public sealed class UiTextTests : IDisposable
     [Theory]
     [InlineData("عقد 2026.pdf", "عقد \u200E2026.pdf")]
     [InlineData("محضر (2).pdf", "محضر \u200E(2).pdf")]
-    [InlineData("عقد.pdf", "عقد\u200E.pdf")]
+    [InlineData("عقد.pdf", "عقد.pdf")]
     [InlineData("report 2026.pdf", "report 2026.pdf")]
     [InlineData("عقد v2.pdf", "عقد v2.pdf")]
     [InlineData("2026.pdf", "2026.pdf")]
     [InlineData(".pdf", ".pdf")]
-    [InlineData("عقد", "عقد\u200E")]
+    [InlineData("عقد", "عقد")]
     public void NameInText_KeepsTheEndTogether(string name, string expected) =>
         Assert.Equal(expected, UiText.NameInText(name));
 
@@ -155,5 +155,62 @@ public sealed class UiTextTests : IDisposable
         UiText.Arabic = arabic;
 
         Assert.Contains(UiText.ChangeFolder.TrimEnd('…'), UiText.RecoveryNotice(["settings.json"]));
+    }
+
+    [Theory]
+    // Arabic in Arabic, Arabic in English, Latin in Arabic, Latin in English: each reads in its own direction,
+    // and what follows it goes on in the direction of the text.
+    [InlineData(true, "خطة المشروع.pdf", "\u202Bخطة المشروع.pdf\u202C\u200F")]
+    [InlineData(false, "خطة المشروع.pdf", "\u202Bخطة المشروع.pdf\u202C\u200E")]
+    [InlineData(true, "عقد 2026.pdf", "\u202Bعقد \u200E2026.pdf\u202C\u200F")]
+    [InlineData(true, "Invoice 7.pdf", "\u202AInvoice 7.pdf\u202C\u200F")]
+    [InlineData(false, "Invoice 7.pdf", "Invoice 7.pdf")]
+    public void InText_KeepsANameApartFromTheTextAroundIt(bool arabic, string name, string expected)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.Equal(expected, UiText.InText(name));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NamesInMessagesAndBalloons_AreKeptApart(bool arabic)
+    {
+        UiText.Arabic = arabic;
+        const string name = "خطة المشروع.pdf";
+        var apart = UiText.InText(name);
+        Assert.NotEqual(name, apart);
+        var copied = new ImportResult([name], [new SkippedFile(name, SkipReason.NotPdf)]) { TooLarge = [name] };
+
+        Assert.Contains(apart, UiText.Imported(new ImportResult([], copied.Skipped)));
+        Assert.Contains(apart, UiText.Imported(copied with { Skipped = [] }));
+        Assert.Contains(apart, UiText.Problem(new FolderCheck("", FolderProblem.NameClash, 0, [name], 1, 1, 0)));
+        Assert.Contains(apart, UiText.MoveFailed(new FolderMoveException(name, new IOException("x"))));
+        Assert.Contains(apart, UiText.Unreadable(new FileUnreadableException(name)));
+        Assert.Contains(UiText.InText("هاتف أحمد"), UiText.Arrived(2, "هاتف أحمد"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Imported_SaysThatALargeFileIsNotSent(bool arabic)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.Contains("500", UiText.Imported(new ImportResult(["big.pdf"], []) { TooLarge = ["big.pdf"] }));
+        Assert.DoesNotContain("500", UiText.Imported(new ImportResult(["a.pdf"], [])));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnotherFolderAtThePath_HasItsOwnText(bool arabic)
+    {
+        UiText.Arabic = arabic;
+
+        Assert.NotEqual(UiText.FolderMissing(@"E:\\x"), UiText.OtherFolder(@"E:\\x"));
+        Assert.Contains(@"E:\\x", UiText.OtherFolder(@"E:\\x"));
+        Assert.NotEqual(UiText.Moving, UiText.Switching);
     }
 }

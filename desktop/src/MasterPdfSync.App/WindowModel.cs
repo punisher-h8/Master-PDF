@@ -21,6 +21,8 @@ internal sealed record WindowModel
     public IReadOnlyList<string> Addresses { get; init; } = [];
     public string Folder { get; init; } = "";
     public bool FolderMissing { get; init; }
+    /// <summary>Another folder is in its place, which can be used instead.</summary>
+    public bool OtherFolder { get; init; }
     public bool CanChangeFolder { get; init; } = true;
     public bool CanAdd { get; init; } = true;
     public BusyModel? Busy { get; init; }

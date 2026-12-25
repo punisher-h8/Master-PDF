@@ -19,7 +19,7 @@ public sealed class RecentFilesTests : IDisposable
     private string StateFile => Path.Combine(Paths.StateDir, "recent.json");
 
     private RecentTransfer Transfer(string path, string id = "id", string sha = "sha", bool arrived = true, int n = 0) =>
-        new(Paths.FilesDir, path, id, sha, arrived, "Pixel", _now.AddMinutes(n));
+        new(_registry.Folder.Id, path, id, sha, arrived, "Pixel", _now.AddMinutes(n));
 
     private string InFiles(string name) => Path.Combine(Paths.FilesDir, name);
 
@@ -129,7 +129,9 @@ public sealed class RecentFilesTests : IDisposable
         Directory.CreateDirectory(other.FilesDir);
         File.WriteAllText(Path.Combine(other.FilesDir, "a.pdf"), "x");
 
-        recent.FolderMoved(Paths.FilesDir, other.FilesDir);
+        var there = new FileRegistry(other);
+        there.SaveForFolder();
+        recent.FolderMoved(_registry.Folder.Id, there.Folder.Id);
 
         var entry = Assert.Single(new RecentFiles(Paths).All());
         Assert.NotNull(RecentFiles.Locate(entry, new FileRegistry(other), other));

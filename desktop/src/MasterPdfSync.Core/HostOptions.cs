@@ -15,6 +15,8 @@ public record HostOptions(SyncPaths Defaults)
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
     internal IPAddress Address { get; init; } = IPAddress.Any;
     internal IVolumeInfo Volumes { get; init; } = new WindowsVolumeInfo();
+    internal Action? HashStep { get; init; }
+    internal Func<IReadOnlyCollection<IPAddress>> OwnAddresses { get; init; } = SyncServer.AllAddresses;
     internal IAdvertiser Advertiser { get; init; } = new MdnsAdvertiser();
 }
 

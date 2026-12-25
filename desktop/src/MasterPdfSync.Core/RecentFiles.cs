@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace MasterPdfSync.Core;
 
 /// <summary>
-/// A file that arrived from a phone, or that a phone took. Folder is the files folder it was in, and
+/// A file that arrived from a phone, or that a phone took. Folder is the id of the files folder it was in, and
 /// RelativePath its path there.
 /// </summary>
 public record RecentTransfer(string Folder, string RelativePath, string FileId, string Sha256, bool Arrived,
@@ -39,7 +39,7 @@ public class RecentFiles
     internal void FolderMoved(string from, string to)
     {
         lock (_gate)
-            Replace(_transfers.Select(t => SyncPaths.SameFolder(t.Folder, from) ? t with { Folder = to } : t).ToList());
+            Replace(_transfers.Select(t => t.Folder == from ? t with { Folder = to } : t).ToList());
     }
 
     /// <summary>
@@ -48,7 +48,7 @@ public class RecentFiles
     /// </summary>
     internal static string? Locate(RecentTransfer transfer, FileRegistry registry, SyncPaths paths)
     {
-        if (!SyncPaths.SameFolder(transfer.Folder, paths.FilesDir)) return null;
+        if (transfer.Folder != registry.Folder.Id) return null;
         var entries = registry.All();
         var known = entries.FirstOrDefault(e => e.FileId == transfer.FileId)
             // A PC file gets a new id when it is renamed.

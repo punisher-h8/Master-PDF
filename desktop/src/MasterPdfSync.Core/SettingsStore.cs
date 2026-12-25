@@ -59,11 +59,11 @@ public class SettingsStore
     /// <param name="filesDirFixed">Whether the files folder was given at the start, which wins.</param>
     public SyncPaths Paths(bool filesDirFixed)
     {
-        if (filesDirFixed) return _defaults;
+        if (filesDirFixed) return _defaults with { IsDefault = false };
         return Current.FilesDir is { } chosen
             ? _defaults with { FilesDir = chosen, CreateFilesDir = false }
             // With the settings lost, the files may be in a folder nobody knows of any more.
-            : _defaults with { CreateFilesDir = !WasDamaged };
+            : _defaults with { CreateFilesDir = !WasDamaged, IsDefault = true };
     }
 
     // Returns null if the content cannot be used.

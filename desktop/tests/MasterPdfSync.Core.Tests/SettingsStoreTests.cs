@@ -19,7 +19,7 @@ public sealed class SettingsStoreTests : IDisposable
     {
         var settings = new SettingsStore(_temp.Paths);
 
-        Assert.Equal(_temp.Paths, settings.Paths(filesDirFixed: false));
+        Assert.Equal(_temp.Paths with { IsDefault = true }, settings.Paths(filesDirFixed: false));
         Assert.False(settings.WasDamaged);
         Assert.False(File.Exists(File_));
     }

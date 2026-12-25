@@ -22,7 +22,7 @@ public sealed class PcFilesMonitorTests : IDisposable
         _feed = new ChangeFeed(_clock);
         _first = _feed.Version;
         _store.PcFilesChanged += _feed.Bump;
-        _monitor = new PcFilesMonitor(_store, _temp.Paths.FilesDir, _clock);
+        _monitor = new PcFilesMonitor(_store, _temp.Paths.FilesDir, _clock, new FakeVolumes());
     }
 
     public void Dispose()

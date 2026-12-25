@@ -109,6 +109,13 @@ internal sealed class RecentList : ListBox
         }
     }
 
+    // So that the arrow keys and Enter have something to start from.
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        if (SelectedIndex < 0 && Items.Count > 0) SelectedIndex = 0;
+    }
+
     protected override void OnDoubleClick(EventArgs e)
     {
         base.OnDoubleClick(e);
@@ -141,7 +148,7 @@ internal sealed class RecentList : ListBox
         var index = IndexFromPoint(e.Location);
         if (index == _tipFor) return;
         _tipFor = index;
-        _tip.SetToolTip(this, index >= 0 && index < Items.Count ? ((Row)Items[index]).Item.Name : null);
+        _tip.SetToolTip(this, index >= 0 && index < Items.Count ? UiText.InText(((Row)Items[index]).Item.Name) : null);
     }
 
     protected override void Dispose(bool disposing)
@@ -182,7 +189,7 @@ internal sealed class RecentList : ListBox
     private sealed record Row(RecentItem Item, bool FolderMissing)
     {
         public string Details { get; } = string.Format(Item.Arrived ? UiText.FromPhone : UiText.ToPhone,
-                Item.PhoneName.Length > 0 ? Item.PhoneName : UiText.UnknownPhone)
+                Item.PhoneName.Length > 0 ? UiText.InText(Item.PhoneName) : UiText.UnknownPhone)
             + UiText.Dot + UiText.DateAndTime(Item.When)
             + (Item.FullPath is null && !FolderMissing ? UiText.Dot + UiText.Gone : "");
 

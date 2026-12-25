@@ -234,7 +234,7 @@ public sealed class SyncServerTests : IAsyncLifetime
         var request = Put(new StalledContent(stopped.Task), new string('0', 64));
         var upload = _client.SendAsync(request);
         var arriving = System.Diagnostics.Stopwatch.StartNew();
-        while (!Directory.Exists(_temp.Paths.FilesDir) || Directory.GetFiles(_temp.Paths.FilesDir).Length == 0)
+        while (!Directory.Exists(_temp.Paths.FilesDir) || TempState.FilesIn(_temp.Paths.FilesDir).Length == 0)
         {
             Assert.True(arriving.Elapsed < TimeSpan.FromSeconds(10), "The upload never reached the server.");
             await Task.Delay(20);
@@ -247,8 +247,8 @@ public sealed class SyncServerTests : IAsyncLifetime
         Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
         await Assert.ThrowsAnyAsync<Exception>(() => upload);
         // The request handler may still be unwinding when the server has stopped.
-        for (var i = 0; i < 100 && Directory.GetFiles(_temp.Paths.FilesDir).Length > 0; i++) await Task.Delay(20);
-        Assert.Empty(Directory.GetFiles(_temp.Paths.FilesDir));
+        for (var i = 0; i < 100 && TempState.FilesIn(_temp.Paths.FilesDir).Length > 0; i++) await Task.Delay(20);
+        Assert.Empty(TempState.FilesIn(_temp.Paths.FilesDir));
     }
 
     // Sends a little and then nothing until released, by when the connection should be gone.

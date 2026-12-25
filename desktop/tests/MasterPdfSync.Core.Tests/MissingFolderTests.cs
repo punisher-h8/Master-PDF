@@ -27,7 +27,7 @@ public sealed class MissingFolderTests : IDisposable
         Assert.Empty(NewStore(Paths).ListPcFiles());
         Assert.True(Directory.Exists(Paths.FilesDir));
 
-        Directory.Delete(Paths.FilesDir);
+        Directory.Delete(Paths.FilesDir, recursive: true);
         Assert.Equal(ReceiveResult.Saved, await Send(NewStore(Paths), "one", "a"));
     }
 

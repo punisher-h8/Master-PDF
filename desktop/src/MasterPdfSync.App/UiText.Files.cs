@@ -24,6 +24,8 @@ internal static partial class UiText
     public static string Copying => T("جارٍ نسخ الملفات…", "Copying files…");
     public static string Moving => T("جارٍ نقل الملفات إلى المجلد الجديد…", "Moving the files to the new folder…");
 
+    public static string Switching => T("جارٍ الانتقال إلى المجلد الجديد…", "Switching to the new folder…");
+
     /// <summary>What became of files that were dropped on the window.</summary>
     public static string Imported(ImportResult result)
     {
@@ -34,7 +36,10 @@ internal static partial class UiText
                 : $"{Files(result.Copied.Count)} copied.");
         if (result.Skipped.Count > 0)
             parts.Add(T("لم يُنسخ: ", "Not copied: ")
-                + Names(result.Skipped.Select(s => $"{NameInText(s.Name)} ({Reason(s.Reason)})").ToList()) + ".");
+                + Some(result.Skipped.Select(s => $"{InText(s.Name)} ({Reason(s.Reason)})").ToList()) + ".");
+        if (result.TooLarge.Count > 0)
+            parts.Add(T("أكبر من 500 ميغابايت، فتبقى على الكمبيوتر ولا تُرسل إلى الهاتف: ",
+                "Larger than 500 MB, so kept on this computer and not sent to the phone: ") + Names(result.TooLarge) + ".");
         return string.Join(' ', parts);
     }
 
@@ -61,6 +66,12 @@ internal static partial class UiText
         "المجلد غير موجود: {0}\nلم يُحذف شيء. صِل القرص أو الشبكة فتعود المزامنة وحدها، أو اختر مجلدًا آخر.",
         "The folder is missing: {0}\nNothing was deleted. Connect the drive or network and sync goes on by itself, or choose another folder."),
         Ltr(folder));
+
+    public static string OtherFolder(string folder) => string.Format(T(
+        "في هذا المكان قرص أو مجلد آخر، وليس مجلد المزامنة: {0}\nلم يُقرأ منه شيء ولم يُكتب فيه شيء. أعد القرص الصحيح فتعود المزامنة وحدها، أو اختر مجلدًا آخر.",
+        "A different drive or folder is there now, not the sync folder: {0}\nNothing was read from it or written to it. Connect the right one and sync goes on by itself, or choose another folder."),
+        Ltr(folder));
+    public static string UseAnyway => T("استعماله على أي حال", "Use it anyway");
 
     public static string PickFolder => T("اختر المجلد الذي تُحفظ فيه الملفات", "Choose the folder to keep the files in");
     public static string MoveQuestion => T("هل تريد نقل ملفاتك إلى المجلد الجديد؟", "Move your files to the new folder?");
@@ -113,7 +124,12 @@ internal static partial class UiText
     public static string MoveFailed(FolderMoveException error) => string.Format(T(
         "لم تُنقل الملفات، وهي كلها في المجلد القديم كما كانت. السبب: {0}",
         "The files were not moved. All of them are in the old folder as before. Reason: {0}"),
-        error.FileName is { } name ? $"{Ltr(name)}: {error.Message}" : error.Message);
+        error.FileName is { } name ? $"{InText(name)}: {error.Message}" : error.Message);
+
+    public static string Unreadable(FileUnreadableException error) => string.Format(T(
+        "لم يتغيّر المجلد، لأن هذا الملف مفتوح في برنامج آخر ولا يمكن قراءته: {0}. أغلقه ثم أعد المحاولة.",
+        "The folder was not changed, because this file is open in another program and cannot be read: {0}. Close it and try again."),
+        InText(error.FileName));
 
     public static string LeftBehind(int count) => T(
         $"نُقلت الملفات. بقي في المجلد القديم {Files(count)}، لأنها مفتوحة في برنامج آخر أو تغيّرت أثناء النقل.",
@@ -129,22 +145,35 @@ internal static partial class UiText
     public static string NameInText(string name)
     {
         var start = Path.GetFileNameWithoutExtension(name).Length;
+        var end = start;
         while (start > 0 && !char.IsLetter(name[start - 1])) start--;
+        if (start == end) return name; // Letters up to the dot: that is shown as it should be.
         while (start < name.Length && char.IsWhiteSpace(name[start])) start++;
         return start > 0 && IsArabic(name[..start].Last(c => char.IsLetter(c))) ? name.Insert(start, "\u200E") : name;
     }
+
+    /// <summary>
+    /// A file or phone name inside a sentence. It reads in its own direction and does not pull along what
+    /// follows it.
+    /// </summary>
+    public static string InText(string name) =>
+        ReadsFromTheRight(name) ? $"\u202B{NameInText(name)}\u202C{(Arabic ? '\u200F' : '\u200E')}"
+        : Arabic ? $"\u202A{name}\u202C\u200F"
+        : name;
 
     public static bool ReadsFromTheRight(string text) => text.FirstOrDefault(char.IsLetter) is var first && IsArabic(first);
 
     private static bool IsArabic(char letter) => letter is (>= '\u0590' and <= '\u08FF') or (>= '\uFB1D' and <= '\uFEFC');
 
-    /// <summary>Between two parts of a line. In Arabic, a Latin name before it does not pull the date along.</summary>
-    public static string Dot => Arabic ? "\u200F  ·  " : "  ·  ";
+    /// <summary>Between two parts of a line.</summary>
+    public const string Dot = "  ·  ";
 
-    private static string Names(IReadOnlyList<string> names)
+    private static string Names(IReadOnlyList<string> names) => Some(names.Select(InText).ToList());
+
+    private static string Some(IReadOnlyList<string> items)
     {
-        var shown = string.Join(ListSeparator, names.Take(MaxNames));
-        return names.Count <= MaxNames ? shown
-            : string.Format(T("{0} و{1} غيرها", "{0} and {1} more"), shown, names.Count - MaxNames);
+        var shown = string.Join(ListSeparator, items.Take(MaxNames));
+        return items.Count <= MaxNames ? shown
+            : string.Format(T("{0} و{1} غيرها", "{0} and {1} more"), shown, items.Count - MaxNames);
     }
 }

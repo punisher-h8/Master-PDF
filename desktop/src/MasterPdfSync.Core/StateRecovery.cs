@@ -45,13 +45,14 @@ public static class StateRecovery
     /// Call with the files folder in place, as its files are what a lost registry is rebuilt from. Returns
     /// whether that was needed.
     /// </summary>
-    internal static bool RecoverRegistry(SyncPaths paths)
+    internal static bool RecoverRegistry(SyncPaths paths, CancellationToken ct = default)
     {
         if (!IsRegistryDamaged(paths)) return false;
         var registry = RegistryPath(paths);
+        var rebuilt = PdfsOfUnknownOrigin(paths, ct); // Takes the time. Nothing has changed if it is cancelled.
         // Copied and then overwritten: a missing registry would offer phone files to phones as PC files.
         File.Copy(registry, BackupPath(registry));
-        FileRegistry.Write(registry, PdfsOfUnknownOrigin(paths));
+        FileRegistry.Write(registry, rebuilt);
         return true;
     }
 
@@ -93,13 +94,13 @@ public static class StateRecovery
             throw new InvalidDataException();
     }
 
-    private static List<RegistryEntry> PdfsOfUnknownOrigin(SyncPaths paths)
+    private static List<RegistryEntry> PdfsOfUnknownOrigin(SyncPaths paths, CancellationToken ct)
     {
         var folder = new DirectoryInfo(paths.FilesDir);
         if (!folder.Exists) return [];
         return folder.EnumerateFiles("*.pdf")
             .Select(f => new RegistryEntry(Guid.NewGuid().ToString("N"), f.Name, UnknownOrigin, null,
-                FileStore.TryHash(f.FullName) ?? "", f.Length, f.LastWriteTimeUtc))
+                FileHashes.TryCompute(f.FullName, ct) ?? "", f.Length, f.LastWriteTimeUtc))
             .ToList();
     }
 

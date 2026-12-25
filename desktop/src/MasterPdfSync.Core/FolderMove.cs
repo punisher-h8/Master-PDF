@@ -23,6 +23,7 @@ internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry regi
 
     private readonly List<Copy> _copies = [];
     private readonly NewFolders _folders = new();
+    private readonly SyncFolder _target = new(to);
 
     /// <summary>For tests: called with each copy before it is compared.</summary>
     internal Action<string>? Copied { get; set; }
@@ -34,7 +35,9 @@ internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry regi
     /// <param name="progress">Told how much is done, from 0 to 1.</param>
     public int Run(Action<double> progress, CancellationToken ct)
     {
-        var remembered = registry.For(to.FilesDir);
+        _target.MakeDistinctFrom(registry.Folder);
+        var remembered = registry.For(_target);
+        var wasMarked = _target.IsMarked;
         string? at = null;
         try
         {
@@ -59,12 +62,13 @@ internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry regi
             }
             at = null;
             ct.ThrowIfCancellationRequested();
-            registry.ReplaceFor(to.FilesDir, EntriesThere(remembered));
+            _target.Mark();
+            registry.ReplaceFor(_target, EntriesThere(remembered));
             saveSetting();
         }
         catch (Exception e)
         {
-            Undo(remembered);
+            Undo(remembered, wasMarked);
             if (e is OperationCanceledException) throw;
             throw new FolderMoveException(at, e);
         }
@@ -131,11 +135,21 @@ internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry regi
             .Select(e => copies.TryGetValue(e.RelativePath, out var copy) ? Restamp(e, copy) : e)
             .Concat(registry.Vanished()).ToList();
         var ids = entries.Select(e => e.FileId).ToHashSet();
-        entries.AddRange(remembered
-            .Where(e => e.VanishedUtc is not null || !copies.ContainsKey(e.RelativePath))
-            .Select(e => ids.Add(e.FileId) ? e : e with { FileId = FileStore.NewId() }));
+        var owned = entries.Where(e => e.OwnerItemKey is not null && e.VanishedUtc is null).Select(Owner).ToHashSet();
+        entries.AddRange(remembered.Select(e =>
+        {
+            if (!ids.Add(e.FileId)) e = e with { FileId = FileStore.NewId() };
+            // The item has its file among those that came.
+            if (owned.Contains(Owner(e))) e = e with { OwnerItemKey = null, FormerItemKey = e.OwnerItemKey };
+            // Its place is taken, so it is gone from there. It may have another name by now.
+            return e.VanishedUtc is null && copies.ContainsKey(e.RelativePath)
+                ? e with { VanishedUtc = DateTime.UtcNow } : e;
+        }).Where(e => e.VanishedUtc is null || (e.Origin != "pc" && FileStore.KindOf(e) == ItemKind.Pdf)));
         return entries;
     }
+
+    private static (string, string?, ItemKind) Owner(RegistryEntry entry) =>
+        (entry.Origin, entry.OwnerItemKey, FileStore.KindOf(entry));
 
     // Some drives keep coarser times. An untouched file must still count as untouched there, and an edited
     // one as edited.
@@ -146,14 +160,15 @@ internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry regi
         return FileStore.Matches(there, entry) ? entry with { LastWriteUtc = DateTime.MinValue } : entry;
     }
 
-    private void Undo(IReadOnlyList<RegistryEntry> remembered)
+    private void Undo(IReadOnlyList<RegistryEntry> remembered, bool wasMarked)
     {
         foreach (var copy in _copies)
             Delete(copy.InPlace ? Path.Combine(to.FilesDir, copy.RelativePath) : copy.Staged);
+        if (!wasMarked) _target.TryDeleteMarker();
         _folders.RemoveEmpty();
         try
         {
-            if (!registry.For(to.FilesDir).SequenceEqual(remembered)) registry.ReplaceFor(to.FilesDir, remembered);
+            if (!registry.For(_target).SequenceEqual(remembered)) registry.ReplaceFor(_target, remembered);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -175,6 +190,7 @@ internal sealed class FolderMove(SyncPaths from, SyncPaths to, FileRegistry regi
             var left = ManagedFiles.In(from).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Those that stayed are still what they were, should the folder be used again.
             registry.ReplaceAll(registry.All().Where(e => left.Contains(e.RelativePath)).ToList(), []);
+            if (left.Count == 0) registry.Folder.TryDeleteMarker(); // It is not a sync folder any more.
             return left.Count;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

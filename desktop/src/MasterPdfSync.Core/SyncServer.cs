@@ -134,12 +134,12 @@ public partial class SyncServer
         app.MapPost("/v1/pair", Handle(context => PairAsync(context, s)));
         app.MapGet("/v1/status", Authorized(s, (_, _) =>
             Task.FromResult(Results.Json(new { pcName = s.PcName, version = ProductVersion.Current }))));
+        var stopping = app.Lifetime.ApplicationStopping;
         app.MapPut("/v1/files/{kind}/{itemKey}", Authorized(s, (context, device) =>
-            UploadAsync(context, device, s.Files)));
-        app.MapGet("/v1/files", Authorized(s, (context, _) => Task.FromResult(List(context.Request, s.Files))));
+            UploadAsync(context, device, s.Files, stopping)));
+        app.MapGet("/v1/files", Authorized(s, (context, _) => Task.FromResult(List(context, s.Files, stopping))));
         app.MapGet("/v1/files/{fileId}/content", Authorized(s, (context, device) =>
             Task.FromResult(Content((string)context.Request.RouteValues["fileId"]!, device, s))));
-        var stopping = app.Lifetime.ApplicationStopping;
         app.MapGet("/v1/changes", Authorized(s, (context, device) => ChangesAsync(context, device, s, stopping),
             isSync: false));
         app.MapDelete("/v1/pair", Authorized(s, (_, device) =>
@@ -158,6 +158,13 @@ public partial class SyncServer
         .Select(a => a.ToString())
         .Distinct()
         .ToList();
+
+    /// <summary>Every address of this PC, also those of virtual adapters, as its own hotspot has one.</summary>
+    internal static IReadOnlyCollection<IPAddress> AllAddresses() => NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Select(a => a.Address)
+        .ToHashSet();
 
     // No address at all means the request did not come over a network.
     private static bool IsLocal(IPAddress? address)
@@ -209,9 +216,11 @@ public partial class SyncServer
         {
             result = Results.StatusCode(e.StatusCode);
         }
-        catch (SyncFolderMissingException)
+        catch (Exception e) when (e is SyncFolderMissingException
+            || (e is OperationCanceledException && !context.RequestAborted.IsCancellationRequested))
         {
-            result = Results.StatusCode(StatusCodes.Status503ServiceUnavailable); // The phone tries again later.
+            // The folder is away, or the server stops while files are being read. The phone tries again later.
+            result = Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
         await result.ExecuteAsync(context).ConfigureAwait(false);
     };
@@ -268,7 +277,8 @@ public partial class SyncServer
         return name.Length == 0 ? "Phone" : name;
     }
 
-    private static async Task<IResult> UploadAsync(HttpContext context, PairedDevice device, FileStore files)
+    private static async Task<IResult> UploadAsync(HttpContext context, PairedDevice device, FileStore files,
+        CancellationToken stopping)
     {
         var request = context.Request;
         ItemKind? kind = request.RouteValues["kind"] switch
@@ -286,7 +296,7 @@ public partial class SyncServer
 
         LimitBody(context, FileStore.MaxBytes);
         var result = await files.ReceiveAsync(device.DeviceId, kind.Value, itemKey, title, sha, request.Body,
-            request.ContentLength, context.RequestAborted).ConfigureAwait(false);
+            request.ContentLength, context.RequestAborted, stopping).ConfigureAwait(false);
         return result switch
         {
             ReceiveResult.Saved => Results.Json(new { result = "saved" }),
@@ -333,10 +343,14 @@ public partial class SyncServer
         }
     }
 
-    private static IResult List(HttpRequest request, FileStore files) => request.Query["origin"] != "pc"
-        ? Results.BadRequest()
-        : Results.Json(files.ListPcFiles()
-            .Select(e => new { fileId = e.FileId, name = e.RelativePath, sha256 = e.Sha256, size = e.Size }));
+    private static IResult List(HttpContext context, FileStore files, CancellationToken stopping)
+    {
+        if (context.Request.Query["origin"] != "pc") return Results.BadRequest();
+        // New files are read for their hash first, which can take a while.
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        return Results.Json(files.ListPcFiles(ended.Token)
+            .Select(e => new { fileId = e.FileId, name = e.RelativePath, sha256 = e.Sha256, size = e.Size }).ToList());
+    }
 
     private static IResult Content(string fileId, PairedDevice device, SyncServices s)
     {

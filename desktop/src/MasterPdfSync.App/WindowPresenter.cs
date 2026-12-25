@@ -50,6 +50,7 @@ internal sealed class WindowPresenter : IDisposable
         Form.AddRequested += AskForFiles;
         Form.FilesDropped += files => _ = AddAsync(files);
         Form.ChangeFolderRequested += () => _ = ChangeFolderAsync();
+        Form.UseAnywayRequested += () => _ = UseAnywayAsync();
         Form.AutostartChanged += enabled => Guard(() => _autostart?.Set(enabled));
         Form.UnlinkRequested += id => Guard(() => _host.Devices.Remove(id));
         Form.LinkingChanged += Refresh;
@@ -184,6 +185,7 @@ internal sealed class WindowPresenter : IDisposable
             Addresses = addresses,
             Folder = _host.Paths.FilesDir,
             FolderMissing = _host.State == SyncState.FolderMissing,
+            OtherFolder = _host.State == SyncState.FolderMissing && _host.IsOtherFolderThere,
             CanChangeFolder = CanChangeFolder,
             CanAdd = _host.State is SyncState.Running or SyncState.Paused,
             Busy = _busy,
@@ -200,22 +202,26 @@ internal sealed class WindowPresenter : IDisposable
             case SyncState.Starting: return UiText.Starting;
             case SyncState.Paused or SyncState.Failed: return UiText.Paused;
             case SyncState.FolderMissing: return UiText.FolderMissingStatus;
-            case SyncState.ChangingFolder: return UiText.Moving;
+            case SyncState.ChangingFolder: return UiText.Switching;
         }
         if (_hosts.Count == 0) return UiText.NoNetwork;
         var last = _host.Devices.All().Where(d => d.LastSeen is not null).MaxBy(d => d.LastSeen);
         return last is null
             ? UiText.Waiting
-            : string.Format(UiText.LastSync, UiText.DateAndTime(last.LastSeen!.Value), last.Name);
+            : string.Format(UiText.LastSync, UiText.DateAndTime(last.LastSeen!.Value), UiText.InText(last.Name));
     }
 
     private string? ErrorText()
     {
         if (_actionError is not null) return _actionError;
-        if (_host.State == SyncState.FolderMissing) return UiText.FolderMissing(_host.Paths.FilesDir);
+        if (_host.State == SyncState.FolderMissing) return MissingText();
         if (_host.State != SyncState.Failed) return null;
         return _host.StartError is NoFreePortException ? UiText.PortsBusy : $"{UiText.SyncFailed} {_host.StartError?.Message}";
     }
+
+    private string MissingText() => _host.IsOtherFolderThere
+        ? UiText.OtherFolder(_host.Paths.FilesDir)
+        : UiText.FolderMissing(_host.Paths.FilesDir);
 
     // No code is made while nobody can see it.
     private QrModel Qr()
@@ -249,8 +255,8 @@ internal sealed class WindowPresenter : IDisposable
         if (path is null)
         {
             LoadRecent();
-            Dialogs.Tell(Form, _host.State == SyncState.FolderMissing ? UiText.FolderMissing(_host.Paths.FilesDir)
-                : $"{UiText.GoneMessage}\n{UiText.NameInText(item.Name)}", MessageBoxIcon.Information);
+            Dialogs.Tell(Form, _host.State == SyncState.FolderMissing ? MissingText()
+                : $"{UiText.GoneMessage}\n{UiText.InText(item.Name)}", MessageBoxIcon.Information);
             return;
         }
         Guard(() => action(path));
@@ -285,7 +291,7 @@ internal sealed class WindowPresenter : IDisposable
         {
             if (await FolderChangeFlow.AskAsync(Form, _host) is not var (folder, move) || _disposed || _busy is not null)
                 return;
-            await WhileBusyAsync(UiText.Moving, async progress =>
+            await WhileBusyAsync(move ? UiText.Moving : UiText.Switching, async progress =>
             {
                 var left = await _host.ChangeFolderAsync(folder, move, progress);
                 if (left > 0) _notice = UiText.LeftBehind(left);
@@ -294,6 +300,19 @@ internal sealed class WindowPresenter : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             ShowError(e);
+        }
+    }
+
+    private async Task UseAnywayAsync()
+    {
+        try
+        {
+            await _host.UseFolderAnywayAsync();
+            _actionError = null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (!_disposed) ShowError(e);
         }
     }
 
@@ -324,6 +343,10 @@ internal sealed class WindowPresenter : IDisposable
         catch (FolderMoveException e)
         {
             _actionError = UiText.MoveFailed(e);
+        }
+        catch (FileUnreadableException e)
+        {
+            _actionError = UiText.Unreadable(e);
         }
         catch (FolderRefusedException e)
         {

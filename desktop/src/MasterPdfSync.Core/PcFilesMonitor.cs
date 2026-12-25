@@ -2,23 +2,29 @@ namespace MasterPdfSync.Core;
 
 /// <summary>
 /// Watches the files folder and has the store list the PC files again after a change, once the changed files
-/// have been left alone for a second. If watching fails, it looks every 30 seconds instead.
+/// have been left alone for a second. If watching fails, it looks every 30 seconds instead. A removable drive is
+/// not watched, as that would keep Windows from removing it. It is looked at every 5 seconds.
 /// </summary>
 internal sealed class PcFilesMonitor : IDisposable
 {
     private static readonly TimeSpan Quiet = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan Rescan = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LongestRetry = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LongestScanEnd = TimeSpan.FromSeconds(2);
 
     private readonly FileStore _store;
     private readonly string _folder;
     private readonly TimeProvider _clock;
+    private readonly bool _mayWatch;
+    private readonly bool _reportsReliably; // Some network folders accept a watcher and then never report anything.
+    private readonly TimeSpan _rescan;
     private readonly ITimer _timer;
     private readonly Lock _gate = new();
     private readonly Lock _scan = new(); // Held while looking through the folder. Taken before the gate.
     private readonly Dictionary<string, DateTimeOffset> _touched = new(StringComparer.OrdinalIgnoreCase);
     private Func<FileSystemWatcher> _createWatcher;
 
+    private CancellationTokenSource _stop = new();
     private bool _running;
     private bool _watching; // False while it has to look by itself.
     private bool _scanning;
@@ -26,11 +32,14 @@ internal sealed class PcFilesMonitor : IDisposable
     private DateTimeOffset _dueAt = DateTimeOffset.MaxValue;
     private TimeSpan _retry = FirstRetry; // For files that cannot be read yet.
 
-    public PcFilesMonitor(FileStore store, string folder, TimeProvider clock)
+    public PcFilesMonitor(FileStore store, string folder, TimeProvider clock, IVolumeInfo volumes)
     {
         _store = store;
         _folder = folder;
         _clock = clock;
+        _mayWatch = !volumes.IsRemovable(folder);
+        _reportsReliably = !volumes.IsNetwork(folder);
+        _rescan = TimeSpan.FromSeconds(_mayWatch ? 30 : 5);
         _createWatcher = CreateWatcher;
         _timer = clock.CreateTimer(_ => Tick(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
@@ -51,6 +60,14 @@ internal sealed class PcFilesMonitor : IDisposable
         }
     }
 
+    internal bool IsWatching
+    {
+        get
+        {
+            lock (_gate) return _watching;
+        }
+    }
+
     private bool IsRunning
     {
         get
@@ -66,26 +83,29 @@ internal sealed class PcFilesMonitor : IDisposable
         {
             if (_running) return;
             _running = true;
+            _stop = new CancellationTokenSource();
             Watch();
             ScheduleIn(TimeSpan.Zero);
         }
     }
 
-    /// <summary>Once this returns, the folder is not looked at any more.</summary>
+    /// <summary>
+    /// Once this returns, the folder is not looked at any more, and no handle of it is held. A file that is being
+    /// read is given up.
+    /// </summary>
     public void Stop()
     {
         lock (_gate)
         {
             _running = false;
+            _stop.Cancel();
             Unwatch();
             _touched.Clear();
             _dueAt = DateTimeOffset.MaxValue;
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         }
-        lock (_scan)
-        {
-            // Nothing to do but wait for a scan to end.
-        }
+        // A drive that does not answer must not hold up the program.
+        if (_scan.TryEnter(LongestScanEnd)) _scan.Exit();
     }
 
     public void Dispose()
@@ -118,7 +138,7 @@ internal sealed class PcFilesMonitor : IDisposable
         {
             if (!_running) return;
             Unwatch();
-            ScheduleIn(Rescan);
+            ScheduleIn(_rescan);
         }
         // An error is also how a removed drive shows.
         if (error is not InternalBufferOverflowException && !Directory.Exists(_folder)) FolderLost?.Invoke();
@@ -127,6 +147,7 @@ internal sealed class PcFilesMonitor : IDisposable
     private void Tick()
     {
         HashSet<string> unsettled;
+        CancellationToken stop;
         lock (_gate)
         {
             if (!_running || _scanning) return;
@@ -138,6 +159,7 @@ internal sealed class PcFilesMonitor : IDisposable
             }
             _dueAt = DateTimeOffset.MaxValue;
             _scanning = true;
+            stop = _stop.Token;
             // Before looking, so that nothing that happens from here on is missed.
             if (!_watching) Watch();
             foreach (var (name, _) in _touched.Where(t => now - t.Value >= Quiet).ToList()) _touched.Remove(name);
@@ -149,11 +171,15 @@ internal sealed class PcFilesMonitor : IDisposable
         try
         {
             lock (_scan)
-                if (IsRunning) incomplete = _store.Scan(unsettled).Incomplete;
+                if (IsRunning) incomplete = _store.Scan(unsettled, stop).Incomplete;
         }
         catch (SyncFolderMissingException)
         {
             lost = true;
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped. The next start looks again.
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -169,9 +195,9 @@ internal sealed class PcFilesMonitor : IDisposable
             if (incomplete)
             {
                 ScheduleIn(_retry);
-                _retry = TimeSpan.FromTicks(Math.Min(_retry.Ticks * 2, Rescan.Ticks));
+                _retry = TimeSpan.FromTicks(Math.Min(_retry.Ticks * 2, LongestRetry.Ticks));
             }
-            if (!_watching) ScheduleIn(Rescan);
+            if (!_watching) ScheduleIn(_rescan);
         }
         if (lost) FolderLost?.Invoke();
         else Scanned?.Invoke();
@@ -194,6 +220,7 @@ internal sealed class PcFilesMonitor : IDisposable
     private void Watch()
     {
         Unwatch();
+        if (!_mayWatch) return;
         try
         {
             var watcher = _createWatcher();
@@ -208,8 +235,7 @@ internal sealed class PcFilesMonitor : IDisposable
             };
             watcher.Error += (_, e) => WatcherFailed(e.GetException());
             watcher.EnableRaisingEvents = true;
-            // Some network folders accept a watcher and then never report anything.
-            _watching = !WindowsVolumes.IsNetwork(_folder);
+            _watching = _reportsReliably;
         }
         catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException
             or PlatformNotSupportedException)

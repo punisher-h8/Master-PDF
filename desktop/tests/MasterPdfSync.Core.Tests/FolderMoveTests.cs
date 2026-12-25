@@ -40,7 +40,7 @@ public sealed class FolderMoveTests : IDisposable
 
     private static string[] Files(string folder) => Directory.Exists(folder)
         ? Directory.GetFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
-            .Select(f => Path.GetRelativePath(folder, f)).Order(StringComparer.Ordinal).ToArray()
+            .Select(f => Path.GetRelativePath(folder, f)).Where(f => f != SyncFolder.MarkerName).Order(StringComparer.Ordinal).ToArray()
         : [];
 
     // Files of two phones and of the PC, one phone file edited here, and things the program does not manage.
@@ -335,5 +335,54 @@ public sealed class FolderMoveTests : IDisposable
         Move();
 
         Assert.Equal(Managed, Files(_to.FilesDir));
+    }
+
+    // The new folder was used before: there, item "k" had the file "doc.pdf".
+    private async Task<FileRegistry> UsedBefore(string titleHere)
+    {
+        Directory.CreateDirectory(_to.FilesDir);
+        var there = new FileStore(_to, new FileRegistry(_to), _ => true);
+        await Send(there, "v1", "doc");
+        there.PrepareToLeave();
+        Directory.CreateDirectory(From.FilesDir);
+        var registry = new FileRegistry(From);
+        var here = new FileStore(From, registry, _ => true);
+        var data = Encoding.UTF8.GetBytes("v2");
+        await here.ReceiveAsync("phone-a", ItemKind.Pdf, "item-doc", titleHere, Sha(data), new MemoryStream(data), 2,
+            CancellationToken.None);
+        return registry;
+    }
+
+    [Fact]
+    public async Task Move_OverTheNameOfARenamedPhoneFile_StillKnowsThatFile()
+    {
+        var registry = await UsedBefore("doc");
+        File.Move(In(_to, "doc.pdf"), In(_to, "doc old.pdf"));
+
+        new FolderMove(From, _to, registry, () => { }).Run(_ => { }, CancellationToken.None);
+
+        Assert.Empty(new FileStore(_to, new FileRegistry(_to), _ => true).ListPcFiles());
+        Assert.Equal("phone-a", new FileRegistry(_to).All().Single(e => e.RelativePath == "doc old.pdf").Origin);
+    }
+
+    [Fact]
+    public async Task Move_LeavesAnItemWithOneFile()
+    {
+        var registry = await UsedBefore("doc renamed");
+
+        new FolderMove(From, _to, registry, () => { }).Run(_ => { }, CancellationToken.None);
+
+        var store = new FileStore(_to, new FileRegistry(_to), _ => true);
+        store.ListPcFiles();
+        for (var v = 3; v <= 6; v++)
+        {
+            var data = Encoding.UTF8.GetBytes("v" + v);
+            await store.ReceiveAsync("phone-a", ItemKind.Pdf, "item-doc", "doc renamed", Sha(data), new MemoryStream(data),
+                2, CancellationToken.None);
+        }
+        Assert.Equal(["doc renamed.pdf=v6", "doc.pdf=v1"], Files(_to.FilesDir).Where(f => f.EndsWith(".pdf"))
+            .Select(f => f + "=" + File.ReadAllText(In(_to, f))));
+        var old = new FileRegistry(_to).All().Single(e => e.RelativePath == "doc.pdf");
+        Assert.Equal((null, "item-doc"), (old.OwnerItemKey, old.FormerItemKey));
     }
 }

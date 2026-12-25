@@ -15,7 +15,7 @@ public sealed class WindowTests
     public static TheoryData<string, bool, int> States()
     {
         var data = new TheoryData<string, bool, int>();
-        foreach (var state in new[] { "not-linked", "linked", "busy", "address-changed", "folder-missing", "link-another", "empty" })
+        foreach (var state in new[] { "not-linked", "linked", "busy", "address-changed", "folder-missing", "wrong-drive", "link-another", "empty" })
             foreach (var arabic in new[] { true, false })
                 foreach (var percent in new[] { 100, 200 })
                     data.Add(state, arabic, percent);
@@ -31,7 +31,7 @@ public sealed class WindowTests
             new(name, arrived, from, now.AddMinutes(-minutes), there ? Path.Combine(Folder, name) : null);
         var linked = new WindowModel
         {
-            Status = string.Format(UiText.LastSync, UiText.DateAndTime(now), phone.Name),
+            Status = string.Format(UiText.LastSync, UiText.DateAndTime(now), UiText.InText(phone.Name)),
             Devices = [phone], Folder = Folder, Addresses = ["192.168.100.3:53317"], Autostart = true,
             Recent =
             [
@@ -58,6 +58,7 @@ public sealed class WindowTests
                 Status = UiText.FolderMissingStatus, Folder = @"E:\Master PDF", Error = UiText.FolderMissing(@"E:\Master PDF"),
                 CanAdd = false, FolderMissing = true, Addresses = [], Recent = linked.Recent.Select(r => r with { FullPath = null }).ToList(),
             },
+            "wrong-drive" => Model("folder-missing") with { Error = UiText.OtherFolder(@"E:\Master PDF"), OtherFolder = true },
             "link-another" => linked with { Qr = qr },
             "empty" => linked with { Recent = [], Folder = @"\\server\shared documents\a rather long folder name\and another one\Master PDF" },
             _ => linked,
@@ -163,6 +164,26 @@ public sealed class WindowTests
 
         Assert.Equal(3, list.SelectedIndex);
     });
+
+    [Fact]
+    public void FocusingTheList_SelectsTheFirstFile() => In(arabic: true, 100, () =>
+    {
+        using var form = Open(Model("linked"));
+        var list = Find<RecentList>(form);
+        Assert.Equal(-1, list.SelectedIndex);
+
+        Tell(list, "OnGotFocus");
+        Assert.Equal(0, list.SelectedIndex);
+
+        list.SelectedIndex = 2;
+        Tell(list, "OnGotFocus");
+        Assert.Equal(2, list.SelectedIndex);
+    });
+
+    // As Windows does. The test must not take the user's focus for it.
+    private static void Tell(Control control, string method) => control.GetType()
+        .GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .Invoke(control, [EventArgs.Empty]);
 
     [Fact]
     public void ChosenSize_IsUsed() => In(arabic: true, 100, () =>

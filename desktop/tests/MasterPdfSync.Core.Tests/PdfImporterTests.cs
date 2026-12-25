@@ -34,7 +34,7 @@ public sealed class PdfImporterTests : IDisposable
     private Task<ImportResult> Import(params string[] sources) =>
         new PdfImporter(_store, Paths).ImportAsync(sources, _progress.Add, CancellationToken.None);
 
-    private string[] Names() => Directory.GetFiles(Paths.FilesDir).Select(Path.GetFileName).Order().ToArray()!;
+    private string[] Names() => TempState.FilesIn(Paths.FilesDir).Select(Path.GetFileName).Order().ToArray()!;
 
     [Fact]
     public async Task Pdfs_AreCopiedNotMoved_AndThenOffered()
@@ -130,7 +130,7 @@ public sealed class PdfImporterTests : IDisposable
         {
             if (done >= 1) return;
             sizes.Add(_store.ListPcFiles().Count);
-            staged.AddRange(Directory.GetFiles(Paths.FilesDir));
+            staged.AddRange(TempState.FilesIn(Paths.FilesDir));
         }, CancellationToken.None);
 
         Assert.True(sizes.Count > 1);
@@ -174,6 +174,55 @@ public sealed class PdfImporterTests : IDisposable
 
         await Import(Source("one.pdf", "another document"));
 
+        Assert.Equal("one.pdf", Assert.Single(_store.ListPcFiles()).RelativePath);
+    }
+
+    [Fact]
+    public async Task FileAPhoneOnceSent_IsOfferedWhenTheUserAddsIt()
+    {
+        await SendFromPhone("the same", "doc");
+        var own = Path.Combine(_desktop, "doc.pdf");
+        File.Move(InFiles("doc.pdf"), own);
+        _store.ListPcFiles();
+
+        Assert.Equal(["doc.pdf"], (await Import(own)).Copied);
+
+        var offered = Assert.Single(_store.ListPcFiles());
+        Assert.Equal(offered, Assert.Single(new FileStore(Paths, new FileRegistry(Paths), _ => true).ListPcFiles()));
+        // Also after it was saved again without a change, and after a rename.
+        File.SetLastWriteTimeUtc(InFiles("doc.pdf"), DateTime.UtcNow.AddHours(-1));
+        Assert.Equal(offered.FileId, Assert.Single(_store.ListPcFiles()).FileId);
+        File.Move(InFiles("doc.pdf"), InFiles("my name.pdf"));
+        Assert.Equal("my name.pdf", Assert.Single(_store.ListPcFiles()).RelativePath);
+    }
+
+    [Fact]
+    public async Task FileAPhoneSent_NextToIt_IsOfferedUnderItsOwnName()
+    {
+        await SendFromPhone("the same", "doc");
+
+        Assert.Equal(["doc (2).pdf"], (await Import(Source("doc.pdf", "the same"))).Copied);
+
+        Assert.Equal("doc (2).pdf", Assert.Single(_store.ListPcFiles()).RelativePath);
+    }
+
+    private Task SendFromPhone(string content, string title)
+    {
+        var data = Encoding.UTF8.GetBytes(content);
+        return _store.ReceiveAsync("phone-a", ItemKind.Pdf, "item", title, Convert.ToHexStringLower(SHA256.HashData(data)),
+            new MemoryStream(data), data.Length, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task FileOverTheLimit_IsCopiedAndNamedAsNotSent()
+    {
+        var big = Path.Combine(_desktop, "big.pdf");
+        using (var file = new FileStream(big, FileMode.CreateNew)) file.SetLength(524_288_001);
+
+        var result = await Import(big, Source("one.pdf"));
+
+        Assert.Equal(["big.pdf", "one.pdf"], result.Copied);
+        Assert.Equal(["big.pdf"], result.TooLarge);
         Assert.Equal("one.pdf", Assert.Single(_store.ListPcFiles()).RelativePath);
     }
 }

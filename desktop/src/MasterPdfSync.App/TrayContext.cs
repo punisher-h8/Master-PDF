@@ -105,8 +105,8 @@ internal sealed class TrayContext : ApplicationContext
         var count = _arrived.Values.Sum();
         if (count == 0) return;
         var devices = _host.Devices.All();
-        var names = string.Join(UiText.ListSeparator,
-            _arrived.Keys.Select(id => devices.FirstOrDefault(d => d.DeviceId == id)?.Name ?? UiText.UnknownPhone));
+        var names = _arrived.Keys
+            .Select(id => devices.FirstOrDefault(d => d.DeviceId == id)?.Name ?? UiText.UnknownPhone).ToList();
         _arrived.Clear();
         _tray.ShowBalloonTip(5000, UiText.AppName, UiText.Arrived(count, names), ToolTipIcon.Info);
     }

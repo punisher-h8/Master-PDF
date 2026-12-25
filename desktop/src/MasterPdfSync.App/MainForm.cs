@@ -12,6 +12,7 @@ internal sealed class MainForm : Form
     private readonly Panel _scroller = new() { Dock = DockStyle.Fill, AutoScroll = true };
     private readonly Label _status = Theme.Caption(Theme.Muted);
     private readonly Label _error = Theme.Banner(Color.FromArgb(0xFF, 0xDA, 0xD4), Color.FromArgb(0x8C, 0x25, 0x17));
+    private readonly Button _useAnyway = Theme.Button(UiText.UseAnyway);
     private readonly Label _notice = Theme.Banner(Theme.Ink, Color.FromArgb(0x6B, 0x48, 0x06));
     private readonly Label _addressNotice = Theme.Banner(Theme.Ink, Color.FromArgb(0x6B, 0x48, 0x06));
     private readonly Label _recentTitle = Theme.Heading(UiText.Recent);
@@ -71,6 +72,7 @@ internal sealed class MainForm : Form
         _drop.AddRequested += () => AddRequested?.Invoke();
         _phones.UnlinkRequested += id => UnlinkRequested?.Invoke(id);
         _changeFolder.Click += (_, _) => ChangeFolderRequested?.Invoke();
+        _useAnyway.Click += (_, _) => UseAnywayRequested?.Invoke();
         _autostart.Click += (_, _) => AutostartChanged?.Invoke(_autostart.Checked);
         _link.Click += (_, _) => Linking = !Linking;
         ResumeLayout(false);
@@ -80,6 +82,7 @@ internal sealed class MainForm : Form
     public event Action? NewCodeRequested;
     public event Action? OpenFolderRequested;
     public event Action? ChangeFolderRequested;
+    public event Action? UseAnywayRequested;
     public event Action? AddRequested;
     public event Action<IReadOnlyList<string>>? FilesDropped;
     public event Action<RecentItem>? OpenRequested;
@@ -130,6 +133,7 @@ internal sealed class MainForm : Form
         _content.SuspendLayout();
         Theme.Fill(_status, model.Status);
         Theme.Fill(_error, model.Error);
+        _useAnyway.Visible = model.OtherFolder;
         Theme.Fill(_notice, model.Notice);
         Theme.Fill(_addressNotice, model.AddressChanged ? UiText.AddressChanged : null);
 
@@ -236,7 +240,7 @@ internal sealed class MainForm : Form
 
         _content.Padding = new Padding(20, 12, 20, 14);
         _content.BackColor = Theme.Background;
-        Control[] parts = [title, _status, _error, _notice, _addressNotice, _recentTitle, _body, _drop, _phonesTitle,
+        Control[] parts = [title, _status, _error, _useAnyway, _notice, _addressNotice, _recentTitle, _body, _drop, _phonesTitle,
             _phones, folderRow, folderButtons, _addressTitle, _addresses, _autostart];
         // Each in a row of its own number: left to itself, the table gives hidden ones none.
         for (var i = 0; i < parts.Length; i++)
@@ -244,6 +248,8 @@ internal sealed class MainForm : Form
             _content.RowStyles.Add(parts[i] == _body ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
             _content.Controls.Add(parts[i], 0, i);
         }
+        _useAnyway.Anchor = AnchorStyles.Left;
+        _useAnyway.Margin = new Padding(0, 6, 0, 2);
         _addressTitle.Margin = new Padding(0, 8, 0, 0);
     }
 

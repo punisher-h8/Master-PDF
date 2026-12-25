@@ -239,18 +239,18 @@ public sealed class SyncHostTests : IAsyncLifetime
         Assert.Equal(move ? ["pc.pdf"] : [], await b.Pull());
         Assert.Equal((1, 1), (a.Downloads, b.Downloads));
         Assert.Equal(move ? [] : ["a.pdf", "b.pdf", "pc.pdf"],
-            Directory.GetFiles(Paths.FilesDir).Select(Path.GetFileName).Order());
+            TempState.FilesIn(Paths.FilesDir).Select(Path.GetFileName).Order());
         if (!move)
         {
             // The user copies the old files over by hand after all.
-            foreach (var file in Directory.GetFiles(Paths.FilesDir)) File.Copy(file, Path.Combine(Other, Path.GetFileName(file)));
+            foreach (var file in TempState.FilesIn(Paths.FilesDir)) File.Copy(file, Path.Combine(Other, Path.GetFileName(file)));
         }
         Assert.Equal(["pc.pdf"], await a.Pull());
         Assert.Equal(["pc.pdf"], await b.Pull());
         Assert.Equal((1, 1), (a.Downloads, b.Downloads));
         Assert.Equal("unchanged", await a.Send("from a", "a"));
         Assert.Equal("saved", await a.Send("from a, edited", "a"));
-        Assert.Equal(["a.pdf", "b.pdf", "pc.pdf"], Directory.GetFiles(Other).Select(Path.GetFileName).Order());
+        Assert.Equal(["a.pdf", "b.pdf", "pc.pdf"], TempState.FilesIn(Other).Select(Path.GetFileName).Order());
 
         // The choice holds after a restart, with the same phones.
         await Restart();
@@ -471,6 +471,7 @@ public sealed class SyncHostTests : IAsyncLifetime
         _host.Reached(IPEndPoint.Parse("192.168.1.5:53317"));
         Assert.False(_host.AddressChanged(["192.168.1.5:53317", "10.0.0.2:53317"]));
 
+        await _host.ReadvertiseAsync(); // The network has changed.
         Assert.True(_host.AddressChanged(now));
         Assert.False(_host.AddressChanged([])); // Without a network there is no new address to tell.
         await Restart();
@@ -516,6 +517,8 @@ public sealed class SyncHostTests : IAsyncLifetime
     {
         // As 1.1.0 left it: a linked phone, a phone file, an edited copy, a vanished one and a PC file.
         var (device, token) = new DeviceStore(Paths).Add("Old phone");
+        string fingerprint;
+        using (var certificate = new CertificateStore(Paths)) fingerprint = certificate.FingerprintHex;
         Directory.CreateDirectory(Paths.ImagesDir);
         string Entry(string id, string path, string origin, string? key, string content, string more = "")
         {
@@ -528,7 +531,10 @@ public sealed class SyncHostTests : IAsyncLifetime
                 """;
         }
         var json = $"[{Entry("p1", "a.pdf", device.DeviceId, "item-a", "from the phone")}," +
-            $"{Entry("p2", "copy.pdf", device.DeviceId, null, "edited copy")},{Entry("c1", "pc.pdf", "pc", null, "from the pc")}," +
+            $"{Entry("p2", "copy.pdf", device.DeviceId, null, "edited copy")}," +
+            Entry("p4", "first name.pdf", device.DeviceId, null, "renamed on the phone")
+                .Replace("\"Title\":null,\"FormerItemKey\":null", "\"Title\":\"first name\",\"FormerItemKey\":\"item-first name\"") +
+            $",{Entry("c1", "pc.pdf", "pc", null, "from the pc")}," +
             Entry("p3", "gone.pdf", device.DeviceId, "item-gone", "gone")
                 .Replace("\"VanishedUtc\":null", $"\"VanishedUtc\":{JsonSerializer.Serialize(DateTime.UtcNow)}") + "]";
         File.Move(InFiles("gone.pdf"), InFiles("came back.pdf"));
@@ -538,7 +544,9 @@ public sealed class SyncHostTests : IAsyncLifetime
         await _host.StartAsync();
 
         Assert.Empty(_host.Damaged);
-        Assert.Equal(Paths.FilesDir, _host.Paths.FilesDir);
+        Assert.Equal((SyncState.Running, Paths.FilesDir), (_host.State, _host.Paths.FilesDir));
+        // The phone pins this and sends its old token, so no code has to be scanned.
+        Assert.Equal(fingerprint, _host.Certificates.FingerprintHex);
         Assert.Empty(_host.RecentItems());
         Assert.False(_host.AddressChanged(["192.168.1.7:53317"]));
         var phone = PhoneWith(token);
@@ -546,8 +554,249 @@ public sealed class SyncHostTests : IAsyncLifetime
         Assert.Equal(["pc.pdf"], await phone.Pull());
         Assert.Equal(0, phone.Downloads);
         Assert.Equal("unchanged", await phone.Send("from the phone", "a"));
+        Assert.Equal("unchanged", await phone.Send("renamed on the phone", "first name")); // It has its old name again.
+        Assert.True(File.Exists(InFiles(".mpsync-folder")));
         await _host.ChangeFolderAsync(Other, move: true, _ => { });
         Assert.Equal(["pc.pdf"], await phone.Pull());
         Assert.Equal(0, phone.Downloads);
+    }
+
+    [Fact]
+    public async Task PhoneOnTheHotspotOfThisComputer_IsNoReasonForANotice()
+    {
+        // The hotspot's adapter is a virtual one, which is not among the addresses shown.
+        _host.Devices.Add("p");
+        _host.Reached(IPEndPoint.Parse("192.168.137.1:53317"));
+
+        Assert.False(_host.AddressChanged(["192.168.100.3:53317"]));
+        await _host.ReadvertiseAsync(); // The network changed, and that address is not this computer's any more.
+        Assert.True(_host.AddressChanged(["192.168.100.3:53317"]));
+    }
+
+    [Fact]
+    public async Task FailureRightAfterTheFolderReturned_IsRetriedByItself()
+    {
+        await _host.StartAsync();
+        await NewPhone("A").Send("from a", "a");
+        Directory.Move(Paths.FilesDir, Paths.FilesDir + "-away");
+        await Until(() => _host.State == SyncState.FolderMissing, "the pause");
+        await Restart(); // So that everything has to be read again.
+        using (new FileStream(Path.Combine(Paths.StateDir, "registry.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Directory.Move(Paths.FilesDir + "-away", Paths.FilesDir);
+            for (var i = 0; i < 10; i++)
+            {
+                _clock.Advance(TimeSpan.FromSeconds(3));
+                await Task.Delay(30);
+            }
+            Assert.NotEqual(SyncState.Failed, _host.State);
+        }
+
+        await Until(() => _host.State == SyncState.Running, "the return");
+    }
+
+    [Fact]
+    public async Task AfterTheFolderWasSaved_AnErrorDoesNotSplitTheProgram()
+    {
+        await _host.StartAsync();
+        await NewPhone("A").Send("from a", "a");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => _host.ChangeFolderAsync(Other, move: true, done =>
+        {
+            if (_host.Settings.Current.FilesDir is not null) throw new InvalidOperationException("Failed after the setting was saved.");
+        }));
+
+        Assert.Equal(Other, _host.Settings.Current.FilesDir);
+        Assert.Equal((SyncState.Running, Other), (_host.State, _host.Paths.FilesDir));
+    }
+
+    [Fact]
+    public async Task ShutDown_IsBounded()
+    {
+        await _host.StartAsync();
+        File.WriteAllText(InFiles("a.pdf"), "1");
+        using var stuck = new ManualResetEventSlim();
+        var reached = new TaskCompletionSource();
+        var changing = _host.ChangeFolderAsync(Other, move: true, _ =>
+        {
+            reached.TrySetResult();
+            stuck.Wait(TimeSpan.FromSeconds(15)); // A drive that does not answer.
+        });
+        await reached.Task;
+        var watch = Stopwatch.StartNew();
+
+        await _host.ShutDownAsync();
+
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(6));
+        stuck.Set();
+        await changing.ContinueWith(_ => { });
+    }
+
+    // A host that takes 100 ms for each megabyte it reads for a hash.
+    private async Task<(SyncHost Host, Func<bool> IsReading)> StartSlowly(int megabytes)
+    {
+        await _host.ShutDownAsync();
+        Directory.CreateDirectory(Paths.FilesDir);
+        using (var big = new FileStream(InFiles("big.pdf"), FileMode.CreateNew)) big.SetLength(megabytes * 1024L * 1024);
+        var steps = 0;
+        _host = new SyncHost(new HostOptions(Paths)
+        {
+            Address = IPAddress.Loopback, Volumes = _volumes, Advertiser = new NoAdvertiser(), // On the real clock.
+            HashStep = () =>
+            {
+                Interlocked.Increment(ref steps);
+                Thread.Sleep(100);
+            },
+        });
+        _hosts.Add(_host);
+        await _host.StartAsync();
+        return (_host, () => Volatile.Read(ref steps) > 1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PauseAndExit_DoNotWaitForAFileToBeRead(bool pause)
+    {
+        var (host, isReading) = await StartSlowly(150);
+        var listing = NewPhone("A").Get("/v1/files?origin=pc"); // A phone waits for it too.
+        await Until(isReading, "the reading");
+        await Task.Delay(200);
+        var watch = Stopwatch.StartNew();
+
+        await (pause ? host.PauseAsync() : host.ShutDownAsync());
+
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        await listing.ContinueWith(_ => { });
+    }
+
+    [Fact]
+    public async Task PhoneCanSend_WhileALargeFileIsRead()
+    {
+        var (_, isReading) = await StartSlowly(60);
+        await Until(isReading, "the reading");
+        var watch = Stopwatch.StartNew();
+
+        Assert.Equal("saved", await NewPhone("A").Send("one", "a"));
+
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(3));
+    }
+
+    // The folder of these paths is away and another one is there.
+    private async Task ReplaceFolder()
+    {
+        await _host.StartAsync();
+        await NewPhone("A").Send("from a", "a");
+        File.WriteAllText(InFiles("pc.pdf"), "from the pc");
+        await Until(() => new FileRegistry(Paths).All().Count == 2, "the registration");
+        await _host.PauseAsync();
+        Directory.Move(Paths.FilesDir, Paths.FilesDir + "-away");
+        Directory.CreateDirectory(Paths.FilesDir);
+        File.WriteAllText(InFiles("private.pdf"), "somebody else's");
+        await _host.StartAsync();
+    }
+
+    [Fact]
+    public async Task AnotherFolderAtThePath_IsReportedAndLeftAlone_UntilTheRightOneIsBack()
+    {
+        await ReplaceFolder();
+
+        Assert.Equal((SyncState.FolderMissing, true, null), (_host.State, _host.IsOtherFolderThere, _host.Port));
+        Assert.Equal(["private.pdf"], TempState.FilesIn(Paths.FilesDir).Select(Path.GetFileName));
+        Assert.False(File.Exists(InFiles(".mpsync-folder")));
+
+        Directory.Move(Paths.FilesDir, Paths.FilesDir + "-other drive");
+        await Until(() => !_host.IsOtherFolderThere, "the other text");
+        Assert.Equal(SyncState.FolderMissing, _host.State);
+        Directory.Move(Paths.FilesDir + "-away", Paths.FilesDir);
+        await Until(() => _host.State == SyncState.Running, "the return");
+        Assert.Equal(["pc.pdf"], await PhoneWith(_host.Devices.Add("B").token).Pull());
+    }
+
+    [Fact]
+    public async Task AnotherFolderWhileRunning_StopsSync()
+    {
+        await _host.StartAsync();
+        await NewPhone("A").Send("from a", "a");
+        Directory.Move(Paths.FilesDir, Paths.FilesDir + "-away");
+        Directory.CreateDirectory(Paths.FilesDir);
+
+        await Until(() => _host.State == SyncState.FolderMissing, "the pause");
+
+        Assert.True(_host.IsOtherFolderThere);
+    }
+
+    [Fact]
+    public async Task UseItAnyway_TakesTheFolderThatIsThere()
+    {
+        await ReplaceFolder();
+        File.Copy(Path.Combine(Paths.FilesDir + "-away", "a.pdf"), InFiles("a.pdf"));
+
+        await _host.UseFolderAnywayAsync();
+
+        Assert.Equal((SyncState.Running, false), (_host.State, _host.IsOtherFolderThere));
+        // The phone file that is in it is still one.
+        Assert.Equal(["private.pdf"], await PhoneWith(_host.Devices.Add("B").token).Pull());
+        await Restart();
+        Assert.Equal(SyncState.Running, _host.State);
+    }
+
+    [Fact]
+    public async Task RemovableDrive_IsNotWatched_ButLookedThroughEvery5Seconds()
+    {
+        _volumes.Removable = true;
+        await _host.StartAsync();
+        var version = _host.Changes.Version;
+        await Task.Delay(300);
+        Assert.False(_host.IsWatching);
+        File.WriteAllText(InFiles("new.pdf"), "1");
+
+        _clock.Advance(TimeSpan.FromSeconds(4));
+        await Task.Delay(200);
+        Assert.Equal(version, _host.Changes.Version);
+        _clock.Advance(TimeSpan.FromSeconds(1.5));
+
+        await Until(() => _host.Changes.Version != version, "the change");
+    }
+
+    [Fact]
+    public async Task ReleasedFolder_IsNotWatched_UntilItIsTakenBack()
+    {
+        await _host.StartAsync();
+        Assert.True(_host.IsWatching);
+        var version = _host.Changes.Version;
+
+        _host.ReleaseFolder(); // Windows wants to remove the drive.
+        Assert.False(_host.IsWatching);
+        File.WriteAllText(InFiles("new.pdf"), "1");
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await Task.Delay(200);
+        Assert.False(_host.IsWatching);
+        Assert.Equal(version, _host.Changes.Version);
+
+        _host.TakeFolderBack(); // Another program objected.
+        Assert.True(_host.IsWatching);
+        await Until(() => _host.Changes.Version != version, "the change");
+    }
+
+    [Fact]
+    public async Task Pause_WhileALostRegistryIsRebuilt_IsQuick()
+    {
+        // Real files, as this reading has no slow motion: about as much as takes some seconds.
+        Directory.CreateDirectory(Paths.FilesDir);
+        for (var i = 0; i < 8; i++)
+            using (var file = new FileStream(InFiles($"{i}.pdf"), FileMode.CreateNew)) file.SetLength(500_000_000);
+        Directory.CreateDirectory(Paths.StateDir);
+        File.WriteAllText(Path.Combine(Paths.StateDir, "registry.json"), "{half");
+        var starting = _host.StartAsync();
+        await Task.Delay(200);
+        var watch = Stopwatch.StartNew();
+
+        await _host.PauseAsync();
+
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        await starting;
+        Assert.Equal(SyncState.Paused, _host.State);
+        Assert.Equal("{half", File.ReadAllText(Path.Combine(Paths.StateDir, "registry.json"))); // For the next start.
     }
 }

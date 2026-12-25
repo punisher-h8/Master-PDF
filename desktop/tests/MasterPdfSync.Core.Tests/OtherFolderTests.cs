@@ -54,7 +54,7 @@ public sealed class OtherFolderTests : IDisposable
         var back = Open(_a);
         Assert.Equal(id, Assert.Single(back.ListPcFiles()).FileId);
         Assert.Equal(ReceiveResult.Saved, await Send(back, "one, newer", "phone"));
-        Assert.Equal(["pc.pdf", "phone.pdf"], Directory.GetFiles(_a.FilesDir).Select(Path.GetFileName).Order());
+        Assert.Equal(["pc.pdf", "phone.pdf"], TempState.FilesIn(_a.FilesDir).Select(Path.GetFileName).Order());
     }
 
     [Fact]
@@ -152,5 +152,21 @@ public sealed class OtherFolderTests : IDisposable
         Directory.Move(_a.FilesDir + "-away", _a.FilesDir);
 
         Assert.Equal(id, Assert.Single(Open(_a).ListPcFiles()).FileId);
+    }
+
+    [Theory]
+    [InlineData(FileAccess.ReadWrite, FileShare.Read)]
+    [InlineData(FileAccess.Read, FileShare.None)]
+    public async Task LeavingAFolder_WithAnEditedPhoneFileThatCannotBeRead_IsRefused(FileAccess access, FileShare share)
+    {
+        var store = Open(_a);
+        await Send(store, "one", "doc");
+        File.WriteAllText(In(_a, "doc.pdf"), "one, annotated");
+        using (new FileStream(In(_a, "doc.pdf"), FileMode.Open, access, share))
+            Assert.Contains("doc.pdf", Assert.ThrowsAny<IOException>(() => store.PrepareToLeave()).Message);
+
+        store.PrepareToLeave();
+        CopyToB("doc.pdf");
+        Assert.Empty(Open(_b).ListPcFiles());
     }
 }
