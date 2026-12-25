@@ -892,6 +892,8 @@ fun SettingsAndCloudScreen(
                     items(projects, key = { it.id }) { project ->
                         CloudProjectCard(
                             project = project,
+                            busy = driveBackup?.busy == true,
+                            opening = driveBackup?.openingProject == project.id,
                             onOpen = { onOpenCloudProject(project) },
                             onEditDraft = if (!project.editableBody.isNullOrBlank()) {
                                 { onEditCloudDraft(project) }
@@ -1079,8 +1081,11 @@ private fun FeedbackToggleRow(
 }
 
 @Composable
-private fun CloudProjectCard(
+internal fun CloudProjectCard(
     project: CloudPdfProject,
+    /** Something else is in progress, so that it cannot be opened now. */
+    busy: Boolean,
+    opening: Boolean,
     onOpen: () -> Unit,
     onEditDraft: (() -> Unit)?,
     onDelete: () -> Unit
@@ -1131,6 +1136,7 @@ private fun CloudProjectCard(
 
                 IconButton(
                     onClick = onDelete,
+                    enabled = !opening,
                     modifier = Modifier.testTag("cloud_project_delete_${project.id}")
                 ) {
                     Icon(
@@ -1144,10 +1150,18 @@ private fun CloudProjectCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
                     onClick = onOpen,
+                    enabled = !busy,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("cloud_project_open_${project.id}")
                 ) {
-                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    if (opening) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp).testTag("cloud_project_opening_${project.id}")
+                        )
+                    } else {
+                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
                     Spacer(Modifier.width(6.dp))
                     Text(strings.restoreProject)
                 }

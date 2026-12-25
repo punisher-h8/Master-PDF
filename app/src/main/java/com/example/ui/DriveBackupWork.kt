@@ -2,7 +2,9 @@ package com.example.ui
 
 import android.app.PendingIntent
 import android.util.Log
+import com.example.data.PdfDocumentEntity
 import com.example.data.UnreadablePdfException
+import com.example.drive.DriveAccountMissingException
 import com.example.drive.DriveChecksumException
 import com.example.drive.DriveNoSpaceException
 import com.example.drive.DriveProblem
@@ -23,7 +25,8 @@ enum class DriveActivity { ENABLING, OPENING, RESTORING }
 
 /** Something to tell the user once. The screen puts it into words. */
 enum class DriveMessage {
-    DECLINED, RESTORE_NEEDS_PERMISSION, NEVER_BACKED_UP, OFFLINE, WIFI_NEEDED, NO_SPACE, DAMAGED, SOME_NOT_RESTORED, FAILED
+    DECLINED, RESTORE_NEEDS_PERMISSION, NEVER_BACKED_UP, NOTHING_TO_RESTORE, OFFLINE, WIFI_NEEDED, NO_SPACE,
+    ACCOUNT_MISSING, RESTORE_ACCOUNT_MISSING, DAMAGED, SOME_NOT_RESTORED, FAILED
 }
 
 data class DriveRestoreProgress(val restored: Int, val total: Int)
@@ -32,14 +35,18 @@ data class DriveRestoreProgress(val restored: Int, val total: Int)
 class DriveBackupWork(val scope: CoroutineScope) {
     data class Status(
         val activity: DriveActivity? = null,
+        /** The cloud project that is being opened. */
+        val projectId: String? = null,
         val message: DriveMessage? = null,
+        /** The message has been on screen for its time. The app lock may have cut that short. */
+        val announced: Boolean = false,
         val progress: DriveRestoreProgress? = null,
         /** Google's screen, to be opened. */
         val consent: PendingIntent? = null,
         /** That screen is open, or about to be. */
         val waitingForUser: Boolean = false,
         /** A document that is ready to be read. */
-        val openDocument: Long? = null
+        val openDocument: PdfDocumentEntity? = null
     )
 
     val status = MutableStateFlow(Status())
@@ -49,16 +56,18 @@ class DriveBackupWork(val scope: CoroutineScope) {
     @Volatile
     private var answer: CompletableDeferred<Boolean>? = null
 
-    fun show(message: DriveMessage?) = status.update { it.copy(message = message) }
+    fun show(message: DriveMessage?) = status.update { it.copy(message = message, announced = false) }
+
+    fun messageAnnounced() = status.update { it.copy(announced = true) }
 
     fun restored(restored: Int, total: Int) = status.update {
         if (it.activity == DriveActivity.RESTORING) it.copy(progress = DriveRestoreProgress(restored, total)) else it
     }
 
-    fun open(documentId: Long) = status.update { it.copy(openDocument = documentId) }
+    fun open(document: PdfDocumentEntity) = status.update { it.copy(openDocument = document) }
 
     /** The document to open, once. */
-    fun takeOpenDocument(): Long? = status.value.openDocument.also { status.update { it.copy(openDocument = null) } }
+    fun takeOpenDocument(): PdfDocumentEntity? = status.value.openDocument.also { status.update { it.copy(openDocument = null) } }
 
     /** The screen to open, once. */
     fun takeConsent(): PendingIntent? = status.value.consent.also { status.update { it.copy(consent = null) } }
@@ -84,11 +93,11 @@ class DriveBackupWork(val scope: CoroutineScope) {
      * Runs [work] unless something else is in progress. A question that the user never answered, because
      * the app was closed for example, is given up for it. Call on the main thread.
      */
-    fun run(activity: DriveActivity, work: suspend () -> Unit) {
+    fun run(activity: DriveActivity, projectId: String? = null, work: suspend () -> Unit) {
         val before = status.value
         if (before.activity != null && !before.waitingForUser) return
         job?.cancel()
-        status.value = Status(activity = activity)
+        status.value = Status(activity = activity, projectId = projectId)
         lateinit var mine: Job
         mine = scope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -98,9 +107,9 @@ class DriveBackupWork(val scope: CoroutineScope) {
             } catch (e: Exception) {
                 // The message could name a document.
                 Log.w("DriveBackupWork", "Failed: ${e.javaClass.simpleName}")
-                show(e.driveMessage())
+                show(e.driveMessage(restoring = activity != DriveActivity.ENABLING))
             } finally {
-                if (job === mine) status.update { it.copy(activity = null, progress = null) }
+                if (job === mine) status.update { it.copy(activity = null, projectId = null, progress = null) }
             }
         }
         job = mine
@@ -121,7 +130,9 @@ class DriveBackupWork(val scope: CoroutineScope) {
     }
 }
 
-internal fun Throwable.driveMessage() = when {
+internal fun Throwable.driveMessage(restoring: Boolean) = when {
+    this is DriveAccountMissingException ->
+        if (restoring) DriveMessage.RESTORE_ACCOUNT_MISSING else DriveMessage.ACCOUNT_MISSING
     this is DriveNoSpaceException -> DriveMessage.NO_SPACE
     this is DriveChecksumException || this is UnreadablePdfException -> DriveMessage.DAMAGED
     driveProblem() == DriveProblem.NEEDS_PERMISSION -> DriveMessage.RESTORE_NEEDS_PERMISSION

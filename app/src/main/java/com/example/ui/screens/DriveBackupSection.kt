@@ -30,7 +30,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -64,14 +63,23 @@ fun DriveConsentHost(work: DriveBackupWork) {
     }
 }
 
+/** Puts [message] on screen with [show], which returns when it has been there for its time. */
+@Composable
+fun DriveMessageAnnouncer(message: DriveMessage?, announced: Boolean, show: suspend (String) -> Unit, onAnnounced: () -> Unit) {
+    val strings = LocalAppStrings.current
+    LaunchedEffect(message, announced) {
+        if (message == null || announced) return@LaunchedEffect
+        show(message.text(strings))
+        // Not reached if the app lock closed meanwhile: then it is shown again.
+        onAnnounced()
+    }
+}
+
 /** The PDF backup in the settings. */
 @Composable
 fun DriveBackupSection(viewModel: DriveBackupViewModel, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    DisposableEffect(viewModel) {
-        viewModel.refresh()
-        onDispose { viewModel.messageSeen() }
-    }
+    LaunchedEffect(viewModel) { viewModel.refresh() }
     DriveBackupContent(
         state = state,
         onSetEnabled = viewModel::setEnabled,
@@ -134,6 +142,8 @@ fun DriveBackupContent(
                 )
                 if (state.waiting > 0) Text(strings.driveWaiting(state.waiting), color = muted)
                 if (state.skipped > 0) Text(strings.driveTooLarge(state.skipped), color = MaterialTheme.colorScheme.error)
+                if (state.conflicts > 0) Text(strings.driveConflicts(state.conflicts), color = MaterialTheme.colorScheme.error)
+                if (state.gone > 0) Text(strings.driveGone(state.gone), color = muted)
                 if (state.running) Busy(strings.driveBackingUp)
                 Problem(state, strings) { tap(); onGrantPermission() }
                 Button(
@@ -156,13 +166,15 @@ fun DriveBackupContent(
                 state.activity == DriveActivity.OPENING || state.activity == DriveActivity.RESTORING ->
                     Busy(strings.driveRestoring)
             }
-            if (state.restorable > 0) {
+            if (state.notOnPhone > 0) Text(strings.driveNotOnPhone(state.notOnPhone))
+            // Until Drive could be asked, there may be a backup of any of them.
+            if (state.restorable > 0 || state.notOnPhone > 0 && !state.backupsKnown) {
                 OutlinedButton(
                     onClick = { tap(); onRestoreAll() },
                     enabled = !state.busy,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("drive_restore_all")
-                ) { Text(strings.driveRestoreAll) }
+                ) { Text(if (state.backupsKnown) strings.driveRestoreAll else strings.driveRestoreFromDrive) }
             }
         }
     }
@@ -181,6 +193,7 @@ private fun Problem(state: DriveBackupUiState, strings: AppStrings, onGrantPermi
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("drive_grant_permission")
             ) { Text(strings.driveGrantPermission) }
         }
+        DriveProblem.ACCOUNT_MISSING -> Notice(strings.driveAccountMissing)
         DriveProblem.DRIVE_FULL -> Notice(strings.driveFull)
         else -> when {
             state.waiting == 0 -> Unit
@@ -216,6 +229,9 @@ internal fun DriveMessage.text(strings: AppStrings) = when (this) {
     DriveMessage.DECLINED -> strings.driveDeclined
     DriveMessage.RESTORE_NEEDS_PERMISSION -> strings.driveRestoreNeedsPermission
     DriveMessage.NEVER_BACKED_UP -> strings.driveNeverBackedUp
+    DriveMessage.NOTHING_TO_RESTORE -> strings.driveNothingToRestore
+    DriveMessage.ACCOUNT_MISSING -> strings.driveAccountMissing
+    DriveMessage.RESTORE_ACCOUNT_MISSING -> strings.driveRestoreAccountMissing
     DriveMessage.OFFLINE -> strings.driveConnectionNeeded
     DriveMessage.WIFI_NEEDED -> strings.driveRestoreNeedsWifi
     DriveMessage.NO_SPACE -> strings.driveNoSpace

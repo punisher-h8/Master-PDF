@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.cloud.CloudPdfProject
+import com.example.cloud.isFakeTextPdf
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PdfDocumentEntity
@@ -22,6 +23,7 @@ import com.example.drive.DrivePermissionException
 import com.example.drive.DriveProblem
 import com.example.drive.DriveRestorer
 import com.example.drive.DriveSession
+import com.example.drive.MAX_BACKUP_BYTES
 import com.example.drive.driveAuthorizer
 import com.example.drive.fileFingerprint
 import com.example.drive.unmeteredNetwork
@@ -32,11 +34,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.IOException
 
 data class DriveBackupUiState(
     /** Nothing has been read yet. */
@@ -44,9 +52,14 @@ data class DriveBackupUiState(
     val enabled: Boolean = false,
     /** The documents whose file, as it is now, is in Drive. */
     val backedUpDocuments: Set<Long> = emptySet(),
+    /** Every PDF of this user on the phone, whether it could be linked to the account or not. */
     val total: Int = 0,
     /** Too large to be backed up. */
     val skipped: Int = 0,
+    /** Drive has another version, which this phone did not make. */
+    val conflicts: Int = 0,
+    /** Deleted from the account on another device. */
+    val gone: Int = 0,
     val lastBackupAt: Long? = null,
     val problem: DriveProblem? = null,
     val running: Boolean = false,
@@ -54,13 +67,20 @@ data class DriveBackupUiState(
     val wifi: Boolean = true,
     /** Cloud projects with a backup that are not on this phone. */
     val restorable: Int = 0,
+    /** Cloud projects whose PDF is not on this phone, with a backup or without. */
+    val notOnPhone: Int = 0,
+    /** Whether it is known which of those have a backup. */
+    val backupsKnown: Boolean = false,
+    /** The cloud project that is being opened. */
+    val openingProject: String? = null,
     val activity: DriveActivity? = null,
     val waitingForUser: Boolean = false,
     val progress: DriveRestoreProgress? = null,
-    val message: DriveMessage? = null
+    val message: DriveMessage? = null,
+    val messageAnnounced: Boolean = false
 ) {
     val backedUp: Int get() = backedUpDocuments.size
-    val waiting: Int get() = total - backedUp - skipped
+    val waiting: Int get() = total - backedUp - skipped - conflicts - gone
     val busy: Boolean get() = activity != null && !waitingForUser
 
     /** Whether "synced" is true of the PDF files too. */
@@ -79,73 +99,106 @@ class DriveBackupViewModel internal constructor(
     private val authorizer: DriveAuthorizer,
     private val work: DriveBackupWork,
     private val projects: Flow<List<CloudPdfProject>>,
-    private val unmetered: Flow<Boolean>
+    private val unmetered: Flow<Boolean>,
+    private val projectsTimeoutMs: Long = 10_000
 ) : ViewModel() {
 
-    private class Counts(val backedUp: Set<Long>, val total: Int, val skipped: Int)
+    /** The user's library as it is on this phone. [absent] are the cloud projects without their PDF here. */
+    private class Local(
+        val backedUp: Set<Long>, val total: Int, val skipped: Int, val conflicts: Int, val gone: Int, val absent: Set<String>
+    )
 
-    /** The projects with a backup, as far as they were looked for. */
-    private val inDrive = MutableStateFlow<Set<String>>(emptySet())
-    private val lookedFor = mutableSetOf<String>()
+    /** The projects that were looked for in Drive, and those of them that have a backup. */
+    private class Lookup(val lookedFor: Set<String> = emptySet(), val found: Set<String> = emptySet())
 
-    private val counts = combine(repository.allDocuments, driveDao.observe(account.uid), ::count).flowOn(Dispatchers.IO)
+    private val lookup = MutableStateFlow(Lookup())
 
-    private val absent = combine(projects, repository.allDocuments) { projects, documents ->
-        val present = documents.filter { it.cloudProjectId != null && File(it.uriString).exists() }
-            .map { it.cloudProjectId }.toSet()
-        projects.map { it.id }.filter { it !in present }.toSet()
-    }.flowOn(Dispatchers.IO)
+    // Null until they are known.
+    private val knownProjects = projects.map<List<CloudPdfProject>, List<CloudPdfProject>?> { it }.onStart { emit(null) }
 
-    private val now = combine(engine.running, unmetered, absent, inDrive) { running, wifi, absent, inDrive ->
-        DriveBackupUiState(running = running, wifi = wifi, restorable = absent.count { it in inDrive })
+    private val local = combine(
+        repository.allDocuments, driveDao.observe(account.uid), driveDao.observeForeignProjects(account.uid),
+        knownProjects, ::count
+    ).flowOn(Dispatchers.IO)
+
+    private val now = combine(engine.running, unmetered, local, lookup) { running, wifi, local, lookup ->
+        DriveBackupUiState(
+            backedUpDocuments = local.backedUp,
+            total = local.total,
+            skipped = local.skipped,
+            conflicts = local.conflicts,
+            gone = local.gone,
+            running = running,
+            wifi = wifi,
+            notOnPhone = local.absent.size,
+            restorable = local.absent.count { it in lookup.found },
+            backupsKnown = lookup.lookedFor.containsAll(local.absent)
+        )
     }
 
     val state: StateFlow<DriveBackupUiState> = combine(
-        prefs.driveBackupFlow(account.uid), counts, now, work.status
-    ) { settings, counts, now, status ->
+        prefs.driveBackupFlow(account.uid), now, work.status
+    ) { settings, now, status ->
         now.copy(
             enabled = settings.enabled == true,
-            backedUpDocuments = counts.backedUp,
-            total = counts.total,
-            skipped = counts.skipped,
             lastBackupAt = settings.lastBackupAt,
             problem = settings.problem,
             activity = status.activity,
             waitingForUser = status.waitingForUser,
             progress = status.progress,
-            message = status.message
+            openingProject = status.projectId.takeIf { status.activity == DriveActivity.OPENING },
+            message = status.message,
+            messageAnnounced = status.announced
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, DriveBackupUiState(loading = true))
 
     init {
-        viewModelScope.launch { absent.collect { lookForBackups(it) } }
+        viewModelScope.launch { local.map { it.absent }.distinctUntilChanged().collect { lookForBackups(it) } }
     }
 
-    private fun count(documents: List<PdfDocumentEntity>, rows: List<DriveBackupEntity>): Counts {
-        val newest = documents.filter { it.cloudProjectId != null }.groupBy { it.cloudProjectId }
-            .mapValues { (_, twins) -> twins.maxBy { it.id } }
+    private fun count(
+        documents: List<PdfDocumentEntity>, rows: List<DriveBackupEntity>, foreign: List<String>, projects: List<CloudPdfProject>?
+    ): Local {
+        val rowOf = rows.associateBy { it.projectId }
+        val typeOf = projects?.associate { it.id to it.sourceType }
+        val others = foreign.toSet()
         val backedUp = mutableSetOf<Long>()
+        val present = mutableSetOf<String>()
         var total = 0
         var skipped = 0
-        for (row in rows) {
-            val doc = newest[row.projectId]?.takeIf { row.state != BackupState.DELETE } ?: continue
+        var conflicts = 0
+        var gone = 0
+        for (doc in documents) {
             val file = File(doc.uriString)
-            if (file.length() == 0L) continue
+            if (!doc.isLocalFile || file.length() == 0L) continue
+            val projectId = doc.cloudProjectId
+            val row = rowOf[projectId]
+            val own = row?.takeIf { it.documentId == doc.id }
+            if (projectId != null) {
+                if (projectId in others || doc.isFakeTextPdf(typeOf?.get(projectId), linked = own != null)) continue
+                present += projectId
+                // Linked by an older version of the app, and not for this user.
+                if (row == null && typeOf != null && projectId !in typeOf) continue
+            }
             total++
-            if (row.documentId != doc.id || row.fingerprint != fileFingerprint(file)) continue
-            if (row.state == BackupState.DONE) backedUp += doc.id
-            if (row.state == BackupState.SKIPPED) skipped++
+            val current = own?.confirmedMd5 != null && own.fingerprint == fileFingerprint(file)
+            when {
+                own?.state == BackupState.DONE && current -> backedUp += doc.id
+                own?.state == BackupState.CONFLICT && current -> conflicts++
+                own?.state == BackupState.GONE -> gone++
+                file.length() > MAX_BACKUP_BYTES -> skipped++
+            }
         }
-        return Counts(backedUp, total, skipped)
+        val absent = typeOf?.keys.orEmpty() - present
+        return Local(backedUp, total, skipped, conflicts, gone, absent)
     }
 
     /** Finds out which of the projects that are not on this phone have a backup. Never asks for anything. */
     private suspend fun lookForBackups(absent: Set<String>) {
-        if (lookedFor.containsAll(absent)) return
+        if (lookup.value.lookedFor.containsAll(absent)) return
         try {
-            val found = restorer.missing(account, projects.first().filter { it.id in absent })
-            lookedFor += absent
-            inDrive.value += found.map { it.first.id }
+            val found = restorer.missing(account, currentProjects().filter { it.id in absent }).map { it.first.id }
+            lookup.update { Lookup(it.lookedFor + absent, it.found + found) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -154,11 +207,15 @@ class DriveBackupViewModel internal constructor(
         }
     }
 
+    /** Offline they may never come. */
+    private suspend fun currentProjects(): List<CloudPdfProject> =
+        withTimeoutOrNull(projectsTimeoutMs) { projects.first() } ?: throw IOException("Projects not known")
+
     /** Looks again, when the settings are opened or Drive has just become accessible. */
     fun refresh() {
         viewModelScope.launch {
-            lookedFor.clear()
-            lookForBackups(absent.first())
+            lookup.value = Lookup(found = lookup.value.found)
+            lookForBackups(local.first().absent)
         }
     }
 
@@ -184,26 +241,36 @@ class DriveBackupViewModel internal constructor(
     }
 
     /** Opens the document of a cloud project, restoring it first if it is not on this phone. */
-    fun openProject(project: CloudPdfProject) = work.run(DriveActivity.OPENING) {
-        repository.localDocumentOf(account.uid, project)?.let { return@run work.open(it) }
+    fun openProject(project: CloudPdfProject) = work.run(DriveActivity.OPENING, project.id) {
+        repository.localDocumentOf(account.uid, project)?.let { return@run open(it) }
         val access = authorize()
         if (access == Access.DECLINED) return@run work.show(DriveMessage.RESTORE_NEEDS_PERMISSION)
         val restored = restorer.restore(account, project)
         if (access == Access.JUST_GRANTED || restored != null) switchOnIfNew()
         val id = restored ?: repository.rebuildFromText(account.uid, project)?.getOrThrow()?.id
-        if (id != null) work.open(id) else work.show(DriveMessage.NEVER_BACKED_UP)
+        if (id != null) open(id) else work.show(DriveMessage.NEVER_BACKED_UP)
+    }
+
+    private suspend fun open(documentId: Long) {
+        repository.getDocumentById(documentId)?.let(work::open)
     }
 
     fun restoreAll() = work.run(DriveActivity.RESTORING) {
         if (!unmetered.first()) return@run work.show(DriveMessage.WIFI_NEEDED)
-        if (authorize() == Access.DECLINED) return@run work.show(DriveMessage.RESTORE_NEEDS_PERMISSION)
-        switchOnIfNew()
-        val result = restorer.restoreAll(account, projects.first(), work::restored)
-        if (result.restored < result.total) work.show(DriveMessage.SOME_NOT_RESTORED)
+        val access = authorize()
+        if (access == Access.DECLINED) return@run work.show(DriveMessage.RESTORE_NEEDS_PERMISSION)
+        val result = restorer.restoreAll(account, currentProjects(), work::restored)
+        if (access == Access.JUST_GRANTED || result.restored > 0) switchOnIfNew()
+        when {
+            result.total == 0 -> work.show(DriveMessage.NOTHING_TO_RESTORE)
+            result.restored < result.total -> work.show(DriveMessage.SOME_NOT_RESTORED)
+        }
     }
 
-    /** The user has left the settings: a message then would be stale on the next visit. */
+    /** The user has gone on to another screen: the message would be stale on the next visit. */
     fun messageSeen() = work.show(null)
+
+    fun messageAnnounced() = work.messageAnnounced()
 
     private enum class Access { GRANTED, JUST_GRANTED, DECLINED }
 

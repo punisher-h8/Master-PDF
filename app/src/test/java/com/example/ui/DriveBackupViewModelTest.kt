@@ -13,8 +13,10 @@ import com.example.cloud.CloudPdfProject
 import com.example.cloud.FakeProjectStore
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
+import com.example.data.PdfDocumentEntity
 import com.example.data.PdfRepository
 import com.example.drive.DriveAccount
+import com.example.drive.DriveAccountMissingException
 import com.example.drive.DriveBackupEngine
 import com.example.drive.DriveChecksumException
 import com.example.drive.DrivePermissionException
@@ -23,6 +25,7 @@ import com.example.drive.DriveRestorer
 import com.example.drive.FakeAuthorizer
 import com.example.drive.FakeDrive
 import com.example.drive.offline
+import com.example.pdf.PdfSecurityAndToolsEngine
 import com.example.sync.RetryBackoff
 import com.example.sync.ShadowPdfReader
 import kotlinx.coroutines.CompletableDeferred
@@ -33,6 +36,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -52,6 +57,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -69,6 +75,7 @@ class DriveBackupViewModelTest {
     private val wifi = MutableStateFlow(true)
     private val models = ViewModelStore()
     private val store = FakeProjectStore()
+    private var projectsFlow: Flow<List<CloudPdfProject>>? = null
     private var granted = true
     private lateinit var database: FolioDatabase
     private lateinit var repository: PdfRepository
@@ -105,7 +112,7 @@ class DriveBackupViewModelTest {
             override fun <T : ViewModel> create(modelClass: Class<T>): T = DriveBackupViewModel(
                 context, account, repository, database.driveBackupDao(), prefs, engine,
                 DriveRestorer(context, repository, { drive }, { account }),
-                authorizer, work, projects, wifi
+                authorizer, work, projectsFlow ?: projects, wifi, projectsTimeoutMs = 500
             ) as T
         }
         return ViewModelProvider(models, factory)[key, DriveBackupViewModel::class.java]
@@ -209,7 +216,7 @@ class DriveBackupViewModelTest {
         answerConsent(agree = true)
         val state = vm.await { it.enabled && it.activity == null }
         assertNull(state.message)
-        val id = work.takeOpenDocument()!!
+        val id = work.takeOpenDocument()!!.id
         assertNull(work.takeOpenDocument())
         assertEquals("%PDF1 exact", runBlocking { File(repository.getDocumentById(id)!!.uriString).readText() })
     }
@@ -290,5 +297,144 @@ class DriveBackupViewModelTest {
         delay(200)
         assertEquals(DriveBackupWork.Status(), work.status.value)
         assertTrue(database.pdfDao().getLocalDocuments().isEmpty())
+    }
+
+    private suspend fun addDocument(
+        project: String?, text: String = "%PDF1 x", type: String = "IMPORTED", body: String? = null, claimedBy: String? = null
+    ): Long {
+        val file = File(context.filesDir, "pdfs/${UUID.randomUUID()}.pdf").apply { parentFile!!.mkdirs(); writeText(text) }
+        val id = database.pdfDao().insertDocument(
+            PdfDocumentEntity(
+                title = "t", uriString = file.path, isLocalFile = true, fileSizeBytes = file.length(), pageCount = 1,
+                cloudProjectId = project, sourceType = type, editableBody = body
+            )
+        )
+        if (claimedBy != null) database.driveBackupDao().claim(claimedBy, project!!, id)
+        return id
+    }
+
+    @Test
+    fun everyDocumentCounts_withoutARowOrAProjectToo() = runBlocking {
+        prefs.setDriveBackupEnabled("alice", true)
+        projects.value = listOf(project("p1"), project("p2"))
+        val done = addDocument("p1", claimedBy = "alice")
+        engine.runOnce()
+        val vm = viewModel()
+        vm.await { it.total == 1 && it.everythingBackedUp }
+
+        addDocument("p2") // Linked by an older version, and not looked at yet.
+        addDocument(null) // Never linked, or refused by Firestore.
+        val state = vm.await { it.total == 3 }
+        assertEquals(setOf(done), state.backedUpDocuments)
+        assertEquals(2, state.waiting)
+        assertFalse(state.everythingBackedUp)
+
+        addDocument("p9", claimedBy = "bob") // Another user's.
+        addDocument("p8") // Not among this user's projects.
+        addDocument(null)
+        assertEquals(4, vm.await { it.total >= 4 }.total)
+    }
+
+    @Test
+    fun onlyConfirmedVersions_areBackedUp() = runBlocking {
+        prefs.setDriveBackupEnabled("alice", true)
+        projects.value = listOf(project("p1"), project("p2"))
+        addDocument("p1", "%PDF1 one", claimedBy = "alice")
+        addDocument("p2", "%PDF1 two", claimedBy = "alice")
+        store.projects["alice" to "p2"] = "IMPORTED"
+        engine.runOnce()
+        val vm = viewModel()
+        vm.await { it.backedUp == 2 }
+        drive.files.clear()
+        drive.put("p1", "%PDF1 from another phone")
+        store.projects.remove("alice" to "p2")
+        engine.runOnce()
+        val state = vm.await { it.conflicts == 1 && it.gone == 1 }
+        assertEquals(0, state.backedUp)
+        assertEquals(0, state.waiting)
+        assertFalse(state.everythingBackedUp)
+    }
+
+    @Test
+    fun madeUpPdfs_countAsNotOnThisPhone() = runBlocking {
+        granted = false
+        projects.value = listOf(project("p1").copy(sourceType = "SCANNED"), project("p2"))
+        addDocument("p1", type = "CREATED", body = "OCR text")
+        val vm = viewModel()
+        val state = vm.await { it.notOnPhone == 2 }
+        assertEquals(0, state.total)
+        assertFalse(state.enabled)
+    }
+
+    @Test
+    fun onANewPhone_missingDocumentsAreOffered_andTheButtonAsksAndRestores() {
+        // The view model looks for backups by itself, and is not let in.
+        drive.down = DrivePermissionException()
+        granted = false
+        drive.put("p1", "%PDF1 one")
+        projects.value = listOf(project("p1"), project("never"))
+        val vm = viewModel()
+        val before = vm.await { it.notOnPhone == 2 }
+        assertFalse(before.backupsKnown)
+        assertFalse(before.enabled)
+        vm.restoreAll()
+        drive.down = null
+        answerConsent(agree = true)
+        val after = vm.await { it.activity == null && it.notOnPhone == 1 && it.backupsKnown }
+        assertEquals(0, after.restorable)
+        assertTrue(after.enabled)
+        assertNull(after.message)
+
+        vm.restoreAll()
+        assertEquals(DriveMessage.NOTHING_TO_RESTORE, vm.await { it.activity == null && it.message != null }.message)
+    }
+
+    @Test
+    fun projectsThatNeverLoad_endAsOffline() {
+        projectsFlow = MutableSharedFlow()
+        val vm = viewModel()
+        vm.restoreAll()
+        assertEquals(DriveMessage.OFFLINE, vm.await { it.activity == null && it.message != null }.message)
+    }
+
+    @Test
+    fun aMissingAccount_isSaid_forBackupAndForRestore() {
+        authorizer.before = { throw DriveAccountMissingException() }
+        val vm = viewModel()
+        vm.setEnabled(true)
+        assertEquals(DriveMessage.ACCOUNT_MISSING, vm.await { it.activity == null && it.message != null }.message)
+        assertFalse(vm.state.value.enabled)
+        vm.openProject(project("p1"))
+        vm.await { it.message == DriveMessage.RESTORE_ACCOUNT_MISSING }
+        vm.restoreAll()
+        vm.await { it.activity == null && it.message == DriveMessage.RESTORE_ACCOUNT_MISSING }
+    }
+
+    @Test
+    fun aMessage_staysUntilItWasAnnounced_andTheUserMovesOn() {
+        authorizer.before = { throw DriveAccountMissingException() }
+        val vm = viewModel()
+        vm.setEnabled(true)
+        assertFalse(vm.await { it.message != null }.messageAnnounced)
+        work.messageAnnounced()
+        assertNotNull(vm.await { it.messageAnnounced }.message)
+        vm.setEnabled(true)
+        assertFalse(vm.await { it.activity == null && it.message != null && !it.messageAnnounced }.messageAnnounced)
+        vm.messageSeen()
+        vm.await { it.message == null }
+    }
+
+    @Test
+    fun openingAProject_namesIt_andHandsOverItsLock() {
+        val hash = PdfSecurityAndToolsEngine.hashPassword("secret")
+        drive.put("p1", "%PDF1 x", lockHash = hash)
+        val gate = CompletableDeferred<Unit>()
+        drive.beforeDownload = { gate.await() }
+        val vm = viewModel()
+        vm.openProject(project("p1"))
+        assertTrue(vm.await { it.openingProject == "p1" }.busy)
+        gate.complete(Unit)
+        assertNull(vm.await { it.activity == null }.openingProject)
+        assertEquals(hash, work.takeOpenDocument()!!.takeIf { it.isLocked }?.lockHash)
     }
 }

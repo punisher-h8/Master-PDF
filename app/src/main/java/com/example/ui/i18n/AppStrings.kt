@@ -47,6 +47,13 @@ sealed interface AppStrings {
     val driveDamaged: String
     val driveSomeNotRestored: String
     val driveFailed: String
+    val driveRestoreFromDrive: String
+    val driveAccountMissing: String
+    val driveRestoreAccountMissing: String
+    val driveNothingToRestore: String
+    fun driveNotOnPhone(count: Int): String
+    fun driveConflicts(count: Int): String
+    fun driveGone(count: Int): String
     val driveBadge: String
     val cloudInfoSynced: String
     val cloudInfoOnlyHint: String
@@ -1032,6 +1039,13 @@ object EnglishStrings : AppStrings {
     override val driveDamaged = "The backup of this file is damaged and was not restored."
     override val driveSomeNotRestored = "Some files could not be restored. Try again later."
     override val driveFailed = "Google Drive didn't accept the request. Try again later."
+    override val driveRestoreFromDrive = "Restore from Google Drive"
+    override val driveAccountMissing = "The Google account you signed in with isn't on this phone, or needs to be signed in again. Files are not backed up until you fix that in the phone's settings."
+    override val driveRestoreAccountMissing = "Files can't be restored: the Google account you signed in with isn't on this phone, or needs to be signed in again. Fix that in the phone's settings, then try again."
+    override val driveNothingToRestore = "None of these documents has a backup in Google Drive."
+    override fun driveNotOnPhone(count: Int) = "$count documents are not on this phone"
+    override fun driveConflicts(count: Int) = "A different version is in Drive: $count"
+    override fun driveGone(count: Int) = "Deleted from your account on another device, not backed up: $count"
     override val driveBadge = "Backed up to Google Drive"
     override val cloudInfoSynced = "Info synced"
     override val cloudInfoOnlyHint = "Only settings and document details are synced. PDF files are not backed up while the Google Drive backup is off."
@@ -1463,6 +1477,13 @@ object ArabicStrings : AppStrings {
     override val driveDamaged = "النسخة الاحتياطية لهذا الملف تالفة ولم تُستعد."
     override val driveSomeNotRestored = "تعذّرت استعادة بعض الملفات. حاول لاحقًا."
     override val driveFailed = "لم يقبل Google Drive الطلب. حاول لاحقًا."
+    override val driveRestoreFromDrive = "استعادة من Google Drive"
+    override val driveAccountMissing = "حساب Google الذي سجّلت الدخول به غير موجود على هذا الهاتف أو يحتاج إلى تسجيل الدخول من جديد. لن تُنسخ الملفات حتى تصلح ذلك من إعدادات الهاتف."
+    override val driveRestoreAccountMissing = "تعذّرت الاستعادة: حساب Google الذي سجّلت الدخول به غير موجود على هذا الهاتف أو يحتاج إلى تسجيل الدخول من جديد. أصلح ذلك من إعدادات الهاتف ثم حاول مجددًا."
+    override val driveNothingToRestore = "لا توجد نسخة احتياطية لأي من هذه المستندات في Google Drive."
+    override fun driveNotOnPhone(count: Int) = "$count من مستنداتك غير موجودة على هذا الهاتف"
+    override fun driveConflicts(count: Int) = "توجد نسخة مختلفة في Drive: $count"
+    override fun driveGone(count: Int) = "حُذفت من حسابك على جهاز آخر ولا تُنسخ احتياطيًا: $count"
     override val driveBadge = "محفوظ في Google Drive"
     override val cloudInfoSynced = "البيانات متزامنة"
     override val cloudInfoOnlyHint = "تتم مزامنة الإعدادات وبيانات المستندات فقط. لا تُنسخ ملفات PDF احتياطيًا ما دام النسخ إلى Google Drive متوقفًا."

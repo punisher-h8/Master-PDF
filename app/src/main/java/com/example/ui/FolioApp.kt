@@ -130,8 +130,8 @@ import com.example.ui.screens.NUpPdfScreen
 import com.example.ui.screens.PageEditorScreen
 import com.example.ui.screens.DriveBackupSection
 import com.example.ui.screens.DriveConsentHost
+import com.example.ui.screens.DriveMessageAnnouncer
 import com.example.ui.screens.PcLinkScreen
-import com.example.ui.screens.text
 import com.example.ui.screens.PdfCompareScreen
 import com.example.ui.screens.PdfReaderScreen
 import com.example.ui.screens.PdfToImagesScreen
@@ -466,9 +466,12 @@ fun FolioApp(
     var pendingUnlockDoc by remember { mutableStateOf<PdfDocumentEntity?>(null) }
 
     val driveState = driveViewModel?.state?.collectAsStateWithLifecycle()?.value
-    LaunchedEffect(driveState?.message) {
-        driveState?.message?.let { viewModel.showMessage(it.text(strings)) }
-    }
+    DriveMessageAnnouncer(
+        message = driveState?.message,
+        announced = driveState?.messageAnnounced == true,
+        show = { snackbarHostState.showSnackbar(it) },
+        onAnnounced = { driveViewModel?.messageAnnounced() }
+    )
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
@@ -590,6 +593,22 @@ fun FolioApp(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+
+    // A message about the backup ends with the visit to the settings. The app lock does not count as leaving.
+    var visitedSettings by remember { mutableStateOf(false) }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute == FolioRoutes.SETTINGS) {
+            visitedSettings = true
+        } else if (currentRoute != null && visitedSettings) {
+            visitedSettings = false
+            driveViewModel?.messageSeen()
+        }
+    }
+
+    // A locked document asks for its password first, from wherever it is opened.
+    val openDocument: (PdfDocumentEntity) -> Unit = { doc ->
+        if (doc.isLocked) pendingUnlockDoc = doc else navController.navigate(FolioRoutes.reader(doc.id))
+    }
     val showTopLevelChrome = currentRoute in TOP_LEVEL_DESTINATIONS.map { it.route }
 
     CompositionLocalProvider(LocalUiSoundEngine provides soundEngine) {
@@ -775,13 +794,7 @@ fun FolioApp(
                                 onOpenAiAssistant = {
                                     navController.navigate(FolioRoutes.aiAssistant())
                                 },
-                                onDocumentClick = { doc ->
-                                    if (doc.isLocked) {
-                                        pendingUnlockDoc = doc
-                                    } else {
-                                        navController.navigate(FolioRoutes.reader(doc.id))
-                                    }
-                                },
+                                onDocumentClick = openDocument,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onAskAiDocument = { doc ->
                                     navController.navigate(FolioRoutes.aiAssistant(doc.id))
@@ -1484,7 +1497,7 @@ fun FolioApp(
                     // A document that was restored. It may have become ready behind the app lock.
                     val driveWork by DriveBackupWork.shared.status.collectAsStateWithLifecycle()
                     LaunchedEffect(driveWork.openDocument) {
-                        DriveBackupWork.shared.takeOpenDocument()?.let { navController.navigate(FolioRoutes.reader(it)) }
+                        DriveBackupWork.shared.takeOpenDocument()?.let(openDocument)
                     }
                 }
             }
@@ -1496,7 +1509,9 @@ fun FolioApp(
     pendingUnlockDoc?.let { lockedDoc ->
         UnlockPdfDialog(
             document = lockedDoc,
-            onVerify = { pwd -> viewModel.verifyDocumentPassword(lockedDoc, pwd) },
+            onVerify = { pwd ->
+                viewModel.verifyDocumentPassword(lockedDoc, pwd).also { if (it) viewModel.documentUnlocked(lockedDoc, pwd) }
+            },
             onUnlocked = {
                 pendingUnlockDoc = null
                 navController.navigate(FolioRoutes.reader(lockedDoc.id))

@@ -12,16 +12,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.cloud.CloudPdfProject
 import com.example.data.AppLanguage
 import com.example.data.AppearanceSettings
 import com.example.drive.DriveProblem
 import com.example.ui.i18n.ArabicStrings
 import com.example.ui.i18n.EnglishStrings
+import com.example.ui.screens.CloudProjectCard
 import com.example.ui.screens.DriveBackupContent
+import com.example.ui.screens.DriveMessageAnnouncer
 import com.example.ui.screens.SyncStatusChip
 import com.example.ui.screens.pcLinkDateTime
 import com.example.ui.theme.MasterPdfTheme
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -121,14 +129,99 @@ class DriveBackupSectionTest {
 
     @Test
     fun restoreAll_showsItsProgress() {
-        show(on.copy(restorable = 3, activity = DriveActivity.RESTORING, progress = DriveRestoreProgress(1, 4)))
+        show(on.copy(restorable = 3, notOnPhone = 3, activity = DriveActivity.RESTORING, progress = DriveRestoreProgress(1, 4)))
         text("Restored 1 of 4").assertExists()
         tag("drive_restore_all").assertIsNotEnabled()
     }
 
     @Test
+    fun onANewPhone_missingDocumentsAreOffered_whileSwitchedOff() {
+        show(DriveBackupUiState(notOnPhone = 3))
+        text("3 documents are not on this phone").assertExists()
+        text(s.driveRestoreFromDrive).assertExists()
+        tag("drive_restore_all").performScrollTo().performClick()
+        assertEquals(listOf("restore"), calls)
+    }
+
+    @Test
+    fun missingDocumentsWithoutABackup_areNamed_butNotOffered() {
+        show(DriveBackupUiState(notOnPhone = 3, backupsKnown = true))
+        text(s.driveNotOnPhone(3)).assertExists()
+        tag("drive_restore_all").assertDoesNotExist()
+    }
+
+    @Test
+    fun conflictsAndDocumentsDeletedElsewhere_areNamed_andNotWaiting() {
+        show(on.copy(total = 5, skipped = 0, conflicts = 2, gone = 1))
+        text(s.driveConflicts(2)).assertExists()
+        text(s.driveGone(1)).assertExists()
+        text(s.driveWaiting(0)).assertDoesNotExist()
+        text(s.driveWaiting(3)).assertDoesNotExist()
+        text(s.cloudInfoSynced).assertExists()
+    }
+
+    @Test
+    fun aMissingAccount_isNamed() {
+        show(on.copy(problem = DriveProblem.ACCOUNT_MISSING))
+        text(s.driveAccountMissing).assertExists()
+        tag("drive_grant_permission").assertDoesNotExist()
+    }
+
+    @Test
+    fun aMessageCutShortByTheAppLock_isShownAgain_andOnlyThen() {
+        var locked by mutableStateOf(false)
+        var announced by mutableStateOf(false)
+        val shown = mutableListOf<String>()
+        val time = CompletableDeferred<Unit>()
+        compose.setContent {
+            MasterPdfTheme(settings = AppearanceSettings(language = AppLanguage.EN)) {
+                if (!locked) {
+                    DriveMessageAnnouncer(DriveMessage.DECLINED, announced, { shown += it; time.await() }) { announced = true }
+                }
+            }
+        }
+        compose.waitForIdle()
+        locked = true
+        compose.waitForIdle()
+        locked = false
+        compose.waitForIdle()
+        assertEquals(listOf(s.driveDeclined, s.driveDeclined), shown)
+        time.complete(Unit)
+        compose.waitForIdle()
+        assertTrue(announced)
+        locked = true
+        compose.waitForIdle()
+        locked = false
+        compose.waitForIdle()
+        assertEquals(2, shown.size)
+    }
+
+    @Test
+    fun aCloudCard_showsThatItIsOpening_andCannotBeTappedMeanwhile() {
+        var busy by mutableStateOf(true)
+        var opening by mutableStateOf(true)
+        compose.setContent {
+            MasterPdfTheme(settings = AppearanceSettings(language = AppLanguage.EN)) {
+                CloudProjectCard(CloudPdfProject(id = "p1", title = "T"), busy, opening, { calls += "open" }, null, { calls += "delete" })
+            }
+        }
+        tag("cloud_project_open_p1").assertIsNotEnabled()
+        tag("cloud_project_opening_p1").assertExists()
+        tag("cloud_project_delete_p1").assertIsNotEnabled()
+        opening = false
+        compose.waitForIdle()
+        tag("cloud_project_open_p1").assertIsNotEnabled()
+        tag("cloud_project_opening_p1").assertDoesNotExist()
+        busy = false
+        compose.waitForIdle()
+        tag("cloud_project_open_p1").performClick()
+        assertEquals(listOf("open"), calls)
+    }
+
+    @Test
     fun restoreAll_canBeStarted_whileSwitchedOff() {
-        show(DriveBackupUiState(restorable = 1))
+        show(DriveBackupUiState(restorable = 1, notOnPhone = 1, backupsKnown = true))
+        text(s.driveRestoreAll).assertExists()
         tag("drive_restore_all").performScrollTo().performClick()
         assertEquals(listOf("restore"), calls)
     }
