@@ -129,7 +129,19 @@ class DriveClient internal constructor(
         }
     }
 
-    override suspend fun setLock(fileId: String, lockHash: String?) = Unit
+    override suspend fun setLock(fileId: String, lockHash: String?) {
+        val properties = JSONObject().put("isLocked", JSONObject.NULL).put("lockHash", JSONObject.NULL).withLock(lockHash)
+        val body = JSONObject().put("appProperties", properties).toString().toByteArray(Charsets.UTF_8)
+        authorized { token ->
+            exchange(URL("$baseUrl/drive/v3/files/${encode(fileId)}?fields=id"), token, {
+                requestMethod = "POST"
+                setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                doOutput = true
+                setFixedLengthStreamingMode(body.size)
+            }, { it.write(body) }) { it.success() }
+        }
+    }
 
     override suspend fun download(file: DriveFile, target: File) {
         val folder = target.absoluteFile.parentFile!!
@@ -256,10 +268,13 @@ class DriveClient internal constructor(
     }
 
     private suspend fun startSession(existingId: String?, projectId: String, pdf: LocalPdf, lockHash: String?): URL {
+        val properties = JSONObject().put("projectId", projectId).put("sha256", pdf.sha256)
+        // Null takes away what an earlier version had.
+        if (existingId != null) properties.put("isLocked", JSONObject.NULL).put("lockHash", JSONObject.NULL)
         val metadata = JSONObject()
             .put("name", driveFileName(projectId))
             .put("mimeType", "application/pdf")
-            .put("appProperties", JSONObject().put("projectId", projectId).put("sha256", pdf.sha256))
+            .put("appProperties", properties.withLock(lockHash))
         // An update cannot name the folder.
         if (existingId == null) metadata.put("parents", JSONArray().put("appDataFolder"))
         val body = metadata.toString().toByteArray(Charsets.UTF_8)
@@ -459,13 +474,21 @@ private fun HttpsURLConnection.reasons(): Set<String> = try {
     emptySet()
 }
 
+// Drive allows 124 bytes for a name and its value. The hash has 97.
+private fun JSONObject.withLock(lockHash: String?): JSONObject =
+    if (lockHash == null) this else put("isLocked", "true").put("lockHash", lockHash)
+
+private fun lockOf(properties: JSONObject?): String? =
+    properties?.takeIf { it.optString("isLocked") == "true" }?.optString("lockHash")?.ifEmpty { null }
+
 private fun driveFile(json: JSONObject) = DriveFile(
     id = json.getString("id"),
     name = json.optString("name"),
     size = json.optString("size").toLongOrNull() ?: 0,
     md5 = json.optString("md5Checksum").ifEmpty { null },
     sha256 = json.optJSONObject("appProperties")?.optString("sha256")?.ifEmpty { null },
-    modifiedTime = json.optString("modifiedTime")
+    modifiedTime = json.optString("modifiedTime"),
+    lockHash = lockOf(json.optJSONObject("appProperties"))
 )
 
 // Something between the phone and Google answered, a Wi-Fi login page for example.

@@ -34,7 +34,10 @@ class DriveAuthorizerTest {
     @Test
     fun failuresOfPlayServices_areToldApart() {
         assertTrue(authorizationFailure(CommonStatusCodes.NETWORK_ERROR).isTransient())
-        assertEquals(DriveProblem.NEEDS_PERMISSION, authorizationFailure(CommonStatusCodes.SIGN_IN_REQUIRED).driveProblem())
+        for (code in listOf(CommonStatusCodes.SIGN_IN_REQUIRED, CommonStatusCodes.INVALID_ACCOUNT)) {
+            assertEquals(DriveProblem.ACCOUNT_MISSING, authorizationFailure(code).driveProblem())
+        }
+        assertEquals(DriveProblem.NEEDS_PERMISSION, authorizationFailure(CommonStatusCodes.RESOLUTION_REQUIRED).driveProblem())
         assertEquals(DriveProblem.FAILED, authorizationFailure(CommonStatusCodes.DEVELOPER_ERROR).driveProblem())
     }
 }

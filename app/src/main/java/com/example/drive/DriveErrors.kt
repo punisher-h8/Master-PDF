@@ -9,6 +9,9 @@ sealed class DriveException(message: String) : IOException(message)
 /** The user has to agree (again). [consent] opens Google's screen for that, if it is at hand. */
 class DrivePermissionException(val consent: PendingIntent? = null) : DriveException("Permission needed")
 
+/** The Google account the user is signed in with is not on this phone, or cannot be used on it. */
+class DriveAccountMissingException : DriveException("No Google account")
+
 /** Drive no longer accepts this token. */
 internal class DriveUnauthorizedException : DriveException("Unauthorized")
 

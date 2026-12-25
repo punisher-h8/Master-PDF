@@ -185,7 +185,7 @@ class DriveBackupViewModel internal constructor(
 
     /** Opens the document of a cloud project, restoring it first if it is not on this phone. */
     fun openProject(project: CloudPdfProject) = work.run(DriveActivity.OPENING) {
-        repository.localDocumentOf(project.id)?.let { return@run work.open(it) }
+        repository.localDocumentOf(account.uid, project)?.let { return@run work.open(it) }
         val access = authorize()
         if (access == Access.DECLINED) return@run work.show(DriveMessage.RESTORE_NEEDS_PERMISSION)
         val restored = restorer.restore(account, project)

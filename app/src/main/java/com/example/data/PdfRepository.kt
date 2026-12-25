@@ -5,6 +5,9 @@ import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.cloud.CloudPdfProject
+import com.example.cloud.isFakeTextPdf
+import com.example.cloud.isOwnText
+import com.example.cloud.wasEditedSinceMadeUp
 import com.example.drive.DriveBackupDao
 import com.example.drive.DriveBackupScheduler
 import com.example.drive.DriveFile
@@ -187,6 +190,7 @@ class PdfRepository(
             val id = withContext(NonCancellable) {
                 syncDao.insertFromPc(entity, fingerprint, pcFileId, sha256).also { added = true }
             }
+            DriveBackupScheduler.requestSoon(context)
             Result.success(entity.copy(id = id))
         } catch (e: CancellationException) {
             throw e
@@ -305,14 +309,18 @@ class PdfRepository(
         DriveBackupScheduler.requestSoon(context)
     }
 
-    /** The document of a cloud project, if its file is on the phone. */
-    suspend fun localDocumentOf(projectId: String): Long? = withContext(Dispatchers.IO) {
-        dao.getDocumentsByCloudId(projectId).firstOrNull { File(it.uriString).exists() }?.id
+    /** The document of a cloud project, if its real PDF is on the phone. */
+    suspend fun localDocumentOf(uid: String, project: CloudPdfProject): Long? = withContext(Dispatchers.IO) {
+        val linked = driveDao.find(uid, project.id)?.documentId
+        dao.getDocumentsByCloudId(project.id)
+            .firstOrNull { File(it.uriString).exists() && !it.isFakeTextPdf(project.sourceType, it.id == linked) }?.id
     }
 
     /**
      * Moves a PDF from the user's Drive into the library and returns the id of its document. A document
-     * that only lost its file gets it back. Throws [UnreadablePdfException] if Android cannot open it.
+     * that only lost its file gets it back, and one that was made up by an older version of the app becomes
+     * the real one. If the user has changed that, it stays as a document of its own. Throws
+     * [UnreadablePdfException] if Android cannot open the file. A failure changes nothing.
      */
     suspend fun addRestoredPdf(file: File, project: CloudPdfProject, uid: String, backup: DriveFile): Long =
         withContext(Dispatchers.IO) {
@@ -324,30 +332,50 @@ class PdfRepository(
                 val info = PdfEngine.inspectLocalPdf(context, stored, project.title)
                 thumbnail = info?.thumbnailPath
                 if (info == null || info.pageCount == 0) throw UnreadablePdfException()
-                val old = dao.getDocumentsByCloudId(project.id).firstOrNull()
+
+                val linked = driveDao.find(uid, project.id)?.documentId
+                val (madeUp, real) = dao.getDocumentsByCloudId(project.id)
+                    .partition { it.isFakeTextPdf(project.sourceType, it.id == linked) }
+                val (edited, untouched) = madeUp
+                    .partition { it.wasEditedSinceMadeUp(project.editableBody, File(it.uriString).lastModified()) }
+                val old = real.firstOrNull() ?: untouched.firstOrNull()
+                val lockHash = old?.lockHash?.takeIf { old.isLocked } ?: backup.lockHash
                 val entity = (old ?: PdfDocumentEntity(
                     title = project.title,
                     uriString = "",
                     isLocalFile = true,
                     fileSizeBytes = 0,
                     pageCount = 0,
-                    sourceType = project.sourceType,
                     cloudProjectId = project.id,
-                    editableBody = project.editableBody,
-                    subtitle = project.subtitle,
                     isFavorite = project.favorite,
                     lastReadPage = project.lastReadPage.toInt().coerceAtLeast(0)
                 )).copy(
                     uriString = stored.absolutePath,
+                    isLocalFile = true,
                     fileSizeBytes = info.fileSizeBytes,
                     pageCount = info.pageCount,
-                    thumbnailPath = info.thumbnailPath
-                )
+                    thumbnailPath = info.thumbnailPath,
+                    isLocked = lockHash != null,
+                    lockHash = lockHash
+                ).let {
+                    // One that only lost its file is still what it was.
+                    if (real.isNotEmpty()) it else it.copy(
+                        sourceType = project.sourceType,
+                        editableBody = project.editableBody,
+                        subtitle = project.subtitle,
+                        // Of the made-up PDF, if there is one.
+                        protectedExportPath = null
+                    )
+                }
                 // A cancellation must not delete the file of a document that is already in the library.
                 withContext(NonCancellable) {
-                    val id = driveDao.saveRestored(uid, project.id, entity, fileFingerprint(stored), backup)
+                    val unlink = (edited + untouched).filter { it.id != old?.id }.map { it.id }
+                    val id = driveDao.saveRestored(uid, project.id, entity, fileFingerprint(stored), backup, unlink)
                     added = true
                     if (old == null) restoreAnnotationsForProject(id, project)
+                    listOfNotNull(
+                        old?.uriString, old?.thumbnailPath, old?.protectedExportPath.takeIf { real.isEmpty() }
+                    ).forEach { File(it).delete() }
                     PcSyncScheduler.requestSoon(context)
                     id
                 }
@@ -359,9 +387,13 @@ class PdfRepository(
             }
         }
 
-    /** Makes the PDF of a project again from the text it was written with. Null if it has none. */
+    /**
+     * Makes the PDF of a project again from the text it was written with in the app. Null for anything else:
+     * text recognised in a scan or an import is not the document.
+     */
     suspend fun rebuildFromText(uid: String, project: CloudPdfProject): Result<PdfDocumentEntity>? {
-        val body = project.editableBody?.takeIf { it.isNotBlank() } ?: return null
+        if (project.sourceType != PdfSourceType.CREATED.name) return null
+        val body = project.editableBody?.takeIf(::isOwnText) ?: return null
         return createTextPdf(
             title = project.title,
             subtitle = project.subtitle.orEmpty(),
@@ -675,17 +707,32 @@ class PdfRepository(
         }
     }
 
+    /** What may leave the app. Null for a locked document without a protected copy, as one restored from Drive. */
+    private fun shareable(doc: PdfDocumentEntity): PdfDocumentEntity? {
+        if (!doc.isLocked) return doc
+        val copy = doc.protectedExportPath?.takeIf { it.isNotBlank() && File(it).exists() } ?: return null
+        return doc.copy(uriString = copy, isLocalFile = true)
+    }
+
+    /**
+     * Makes the protected copy of a locked document that has none, now that the user has typed the password.
+     * Does nothing for a wrong one.
+     */
+    suspend fun ensureProtectedCopy(documentId: Long, password: String) = withContext(Dispatchers.IO) {
+        val doc = dao.getDocumentById(documentId) ?: return@withContext
+        if (!doc.isLocked || shareable(doc) != null || !verifyDocumentPassword(doc, password)) return@withContext
+        val copy = PdfSecurityAndToolsEngine.createPasswordProtectedExportPdf(context, doc, password) ?: return@withContext
+        dao.updateDocumentLock(doc.id, isLocked = true, doc.lockHash, copy.absolutePath)
+        PcSyncScheduler.requestSoon(context)
+    }
+
     suspend fun saveDocumentToUri(doc: PdfDocumentEntity, destUri: Uri): Boolean = withContext(Dispatchers.IO) {
-        val exportDoc = if (doc.isLocked && !doc.protectedExportPath.isNullOrBlank() && File(doc.protectedExportPath).exists()) {
-            doc.copy(uriString = doc.protectedExportPath, isLocalFile = true)
-        } else doc
+        val exportDoc = shareable(doc) ?: return@withContext false
         PdfEngine.exportDocumentToUri(context, exportDoc, destUri)
     }
 
     suspend fun getShareUri(doc: PdfDocumentEntity): Uri? = withContext(Dispatchers.IO) {
-        val shareDoc = if (doc.isLocked && !doc.protectedExportPath.isNullOrBlank() && File(doc.protectedExportPath).exists()) {
-            doc.copy(uriString = doc.protectedExportPath, isLocalFile = true)
-        } else doc
+        val shareDoc = shareable(doc) ?: return@withContext null
         PdfEngine.getShareableUri(context, shareDoc)
     }
 
@@ -874,6 +921,7 @@ class PdfRepository(
                 protectedExportPath = encryptedFile.absolutePath
             )
             PcSyncScheduler.requestSoon(context)
+            DriveBackupScheduler.requestSoon(context)
             Result.success(
                 sourceDoc.copy(
                     isLocked = true,
@@ -890,6 +938,7 @@ class PdfRepository(
         doc.protectedExportPath?.let { path -> runCatching { File(path).delete() } }
         dao.updateDocumentLock(id = doc.id, isLocked = false, lockHash = null, protectedExportPath = null)
         PcSyncScheduler.requestSoon(context)
+        DriveBackupScheduler.requestSoon(context)
     }
 
     fun verifyDocumentPassword(doc: PdfDocumentEntity, password: String): Boolean =

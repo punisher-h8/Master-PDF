@@ -615,6 +615,11 @@ class FolioViewModel(
     fun verifyDocumentPassword(doc: PdfDocumentEntity, password: String): Boolean =
         repository.verifyDocumentPassword(doc, password)
 
+    /** The user has opened a locked document. One restored from Drive has no protected copy to share yet. */
+    fun documentUnlocked(doc: PdfDocumentEntity, password: String) {
+        viewModelScope.launch { repository.ensureProtectedCopy(doc.id, password) }
+    }
+
     fun observeDocument(documentId: Long): Flow<PdfDocumentEntity?> =
         repository.observeDocument(documentId)
 

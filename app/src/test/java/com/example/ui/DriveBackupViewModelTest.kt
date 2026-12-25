@@ -186,7 +186,7 @@ class DriveBackupViewModelTest {
         assertTrue(done.everythingBackedUp)
 
         // Its backup is now out of date, so the badge goes.
-        val first = repository.localDocumentOf("p1")!!
+        val first = repository.localDocumentOf("alice", project("p1"))!!
         val changed = File(context.cacheDir, "changed.pdf").apply { writeText("%PDF2 changed!") }
         repository.replaceDocumentFile(first, changed).getOrThrow()
         val waiting = vm.await { it.waiting == 1 }

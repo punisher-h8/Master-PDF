@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -18,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import com.example.pdf.PdfSecurityAndToolsEngine
 import com.example.sync.reply
 import java.io.File
 import java.io.IOException
@@ -82,6 +84,23 @@ class DriveClientTest {
         assertEquals("%PDF1 new", drive.files.values.single().bytes.decodeToString())
         // Drive refuses an update that names a parent.
         assertFalse(drive.requests.first().body.decodeToString().contains("parents"))
+    }
+
+    @Test
+    fun theLock_travelsWithTheFile() = runBlocking {
+        val hash = PdfSecurityAndToolsEngine.hashPassword("secret")
+        val client = drive.client(authorizer)
+        val stored = client.upload(null, "proj_1", pdfOf(file()), hash)
+        assertEquals(hash, stored.lockHash)
+        assertEquals(hash, client.list().single().lockHash)
+        client.setLock(stored.id, null)
+        assertNull(client.list().single().lockHash)
+        client.setLock(stored.id, hash)
+        assertEquals(hash, client.list().single().lockHash)
+        assertEquals("proj_1", drive.files.values.single().properties.getString("projectId"))
+        // An update without a lock takes the old one away.
+        client.upload(stored.id, "proj_1", pdfOf(file("%PDF1 new")), null)
+        assertNull(client.list().single().lockHash)
     }
 
     @Test

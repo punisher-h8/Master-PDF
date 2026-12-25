@@ -30,6 +30,9 @@ import java.io.IOException
 /** Why documents are not all backed up. Stored by name. */
 enum class DriveProblem {
     NEEDS_PERMISSION,
+
+    /** The user's Google account is not on this phone. */
+    ACCOUNT_MISSING,
     DRIVE_FULL,
 
     /** Drive could not be reached or is overloaded. That is tried again by itself. */
@@ -43,6 +46,7 @@ enum class PassResult { DONE, RETRY }
 /** What to tell the user about an error of Drive or the network. */
 fun Throwable.driveProblem() = when {
     this is DrivePermissionException -> DriveProblem.NEEDS_PERMISSION
+    this is DriveAccountMissingException -> DriveProblem.ACCOUNT_MISSING
     this is DriveFullException -> DriveProblem.DRIVE_FULL
     isTransient() -> DriveProblem.OFFLINE
     else -> DriveProblem.FAILED

@@ -1,6 +1,7 @@
 package com.example.drive
 
 import android.content.Context
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.cloud.CloudDocuments
@@ -8,13 +9,21 @@ import com.example.cloud.CloudPdfProject
 import com.example.cloud.FakeProjectStore
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
+import com.example.data.PdfAnnotationEntity
+import com.example.data.PdfDocumentEntity
 import com.example.data.PdfRepository
+import com.example.data.PdfSourceType
+import com.example.pdf.PdfSecurityAndToolsEngine
 import com.example.sync.PcSyncContent
 import com.example.sync.RetryBackoff
 import com.example.sync.ShadowPdfReader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -100,7 +109,7 @@ class DriveRestorerTest {
         drive.put("p1", "%PDF1 x")
         val id = restorer.restore(alice, project("p1"))!!
         File(documents().single().uriString).delete()
-        assertNull(repository.localDocumentOf("p1"))
+        assertNull(repository.localDocumentOf("alice", project("p1")))
         assertEquals(id, restorer.restore(alice, project("p1")))
         assertEquals("%PDF1 x", File(documents().single().uriString).readText())
     }
@@ -174,9 +183,112 @@ class DriveRestorerTest {
     }
 
     @Test
-    fun onlyProjectsWithTheirText_areRebuilt() = runBlocking {
-        assertNull(repository.rebuildFromText("alice", project("p1")))
-        assertNull(repository.rebuildFromText("alice", project("p1", body = " ")))
+    fun onlyDocumentsWrittenInTheApp_areRebuilt() = runBlocking {
+        suspend fun rebuild(type: String, body: String?) =
+            repository.rebuildFromText("alice", project("p1", body = body).copy(sourceType = type))
+        assertNull(rebuild("CREATED", null))
+        assertNull(rebuild("CREATED", " "))
+        assertNull(rebuild("CREATED", PLACEHOLDER))
+        // Text that was recognised in a scan or an import is not the document.
+        for (type in PdfSourceType.entries - PdfSourceType.CREATED) assertNull(type.name, rebuild(type.name, "OCR text"))
         assertTrue(documents().isEmpty())
+    }
+
+    // Made-up PDFs of versions up to 1.1.0
+
+    private suspend fun addFake(body: String? = PLACEHOLDER, edited: Boolean = false, locked: Boolean = false): PdfDocumentEntity {
+        val file = File(context.filesDir, "pdfs/fake.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF1 fake") }
+        val thumbnail = File(context.filesDir, "fake.jpg").apply { writeText("x") }
+        val copy = File(context.filesDir, "protected.pdf").apply { writeText("x") }
+        val doc = PdfDocumentEntity(
+            title = "Title p1", uriString = file.path, isLocalFile = true, fileSizeBytes = 10, pageCount = 1,
+            sourceType = "CREATED", cloudProjectId = "p1", editableBody = body, tags = "mine", thumbnailPath = thumbnail.path,
+            isLocked = locked, lockHash = "h".takeIf { locked }, protectedExportPath = copy.path.takeIf { locked }
+        )
+        file.setLastModified(doc.createdAt + if (edited) 60_000 else -50)
+        val id = database.pdfDao().insertDocument(doc)
+        database.pdfDao().upsertAnnotation(PdfAnnotationEntity(id, 0, "added by the user"))
+        return doc.copy(id = id)
+    }
+
+    @Test
+    fun aMadeUpPdf_isNotTheDocument_andTheRealOneTakesItsPlace() = runBlocking {
+        for (body in listOf(PLACEHOLDER, "OCR text")) {
+            withContext(Dispatchers.IO) { database.clearAllTables() }
+            drive.files.clear()
+            drive.put("p1", "%PDF3 real")
+            val fake = addFake(body, locked = true)
+            val project = project("p1", body = "OCR text")
+            assertNull(repository.localDocumentOf("alice", project))
+            assertEquals(1, restorer.missing(alice, listOf(project)).size)
+
+            assertEquals(fake.id, restorer.restore(alice, project))
+            val doc = documents().single()
+            assertEquals("%PDF3 real", File(doc.uriString).readText())
+            assertEquals(listOf("SCANNED", 3, "mine", "OCR text"), listOf(doc.sourceType, doc.pageCount, doc.tags, doc.editableBody))
+            assertEquals("added by the user", database.pdfDao().getAnnotationsForDocument(doc.id).single().strokesPayload)
+            assertFalse(File(fake.uriString).exists())
+            assertFalse(File(fake.thumbnailPath!!).exists())
+            // The protected copy was one of the made-up PDF.
+            assertTrue(doc.isLocked)
+            assertNull(doc.protectedExportPath)
+            assertEquals(fake.id, repository.localDocumentOf("alice", project))
+        }
+    }
+
+    @Test
+    fun aMadeUpPdfThatWasEdited_staysAsADocumentOfItsOwn() = runBlocking {
+        drive.put("p1", "%PDF3 real")
+        val fake = addFake(edited = true)
+        val id = restorer.restore(alice, project("p1"))!!
+        assertNotEquals(fake.id, id)
+        assertEquals("%PDF3 real", File(repository.getDocumentById(id)!!.uriString).readText())
+        val kept = repository.getDocumentById(fake.id)!!
+        assertNull(kept.cloudProjectId)
+        assertEquals("%PDF1 fake", File(kept.uriString).readText())
+    }
+
+    @Test
+    fun aFailedRestore_leavesTheMadeUpPdfAsItWas() = runBlocking {
+        drive.put("p1", "not a pdf")
+        val fake = addFake()
+        assertTrue(runCatching { restorer.restore(alice, project("p1")) }.isFailure)
+        assertEquals(fake, documents().single())
+        assertTrue(File(fake.uriString).exists())
+    }
+
+    // Locks
+
+    @Test
+    fun aLockedDocument_comesBackLocked_andItsOpenFileGoesNowhere() = runBlocking {
+        val hash = PdfSecurityAndToolsEngine.hashPassword("secret")
+        drive.put("p1", "%PDF1 private", lockHash = hash)
+        val doc = repository.getDocumentById(restorer.restore(alice, project("p1"))!!)!!
+        assertTrue(doc.isLocked)
+        assertTrue(repository.verifyDocumentPassword(doc, "secret"))
+        assertFalse(repository.verifyDocumentPassword(doc, "other"))
+        assertEquals(hash, database.driveBackupDao().find("alice", "p1")!!.lockHash)
+
+        assertTrue(PcSyncContent(context, repository, database.pdfDao()).items(database.syncDao().all()).isEmpty())
+        assertNull(repository.getShareUri(doc))
+        val target = File(context.cacheDir, "export.pdf")
+        assertFalse(repository.saveDocumentToUri(doc, Uri.fromFile(target)))
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun onceUnlocked_aRestoredDocumentCanBeShared_asAProtectedCopy() = runBlocking {
+        drive.put("p1", "%PDF1 private", lockHash = PdfSecurityAndToolsEngine.hashPassword("secret"))
+        val id = restorer.restore(alice, project("p1"))!!
+        repository.ensureProtectedCopy(id, "wrong")
+        assertNull(repository.getDocumentById(id)!!.protectedExportPath)
+        repository.ensureProtectedCopy(id, "secret")
+        val doc = repository.getDocumentById(id)!!
+        assertTrue(File(doc.protectedExportPath!!).exists())
+        assertTrue(doc.isLocked && repository.verifyDocumentPassword(doc, "secret"))
+    }
+
+    private companion object {
+        const val PLACEHOLDER = "Project restored from Master PDF Cloud\n\nTitle: x\nSource: SCANNED\nOriginal Pages: 3"
     }
 }

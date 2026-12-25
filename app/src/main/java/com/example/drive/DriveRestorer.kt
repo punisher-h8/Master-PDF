@@ -26,7 +26,7 @@ class DriveRestorer(
 
     /** The id of the document of [project], restored if it is not on the phone. Null if there is no backup. */
     suspend fun restore(account: DriveAccount, project: CloudPdfProject): Long? = withContext(Dispatchers.IO) {
-        repository.localDocumentOf(project.id)?.let { return@withContext it }
+        repository.localDocumentOf(account.uid, project)?.let { return@withContext it }
         if (!isProjectId(project.id)) return@withContext null
         val client = clientFor(account)
         val backup = client.list(driveFileName(project.id)).maxByOrNull { it.modifiedTime } ?: return@withContext null
@@ -35,10 +35,10 @@ class DriveRestorer(
 
     /** Those of [projects] that are not on the phone, each with its backup. */
     suspend fun missing(account: DriveAccount, projects: List<CloudPdfProject>): List<Pair<CloudPdfProject, DriveFile>> =
-        withContext(Dispatchers.IO) { missing(clientFor(account), projects) }
+        withContext(Dispatchers.IO) { missing(clientFor(account), account, projects) }
 
-    private suspend fun missing(client: DriveApi, projects: List<CloudPdfProject>): List<Pair<CloudPdfProject, DriveFile>> {
-        val absent = projects.filter { isProjectId(it.id) && repository.localDocumentOf(it.id) == null }
+    private suspend fun missing(client: DriveApi, account: DriveAccount, projects: List<CloudPdfProject>): List<Pair<CloudPdfProject, DriveFile>> {
+        val absent = projects.filter { isProjectId(it.id) && repository.localDocumentOf(account.uid, it) == null }
         if (absent.isEmpty()) return emptyList()
         val backups = client.list().groupBy { it.name }
         return absent.mapNotNull { project ->
@@ -56,7 +56,7 @@ class DriveRestorer(
         onProgress: (restored: Int, total: Int) -> Unit
     ): RestoreSummary = withContext(Dispatchers.IO) {
         val client = clientFor(account)
-        val missing = missing(client, projects)
+        val missing = missing(client, account, projects)
         var restored = 0
         onProgress(0, missing.size)
         for ((project, backup) in missing) {
@@ -78,7 +78,7 @@ class DriveRestorer(
     private suspend fun fetch(client: DriveApi, account: DriveAccount, project: CloudPdfProject, backup: DriveFile): Long? =
         restores.withLock {
             // Someone else may have been faster.
-            repository.localDocumentOf(project.id)?.let { return@withLock it }
+            repository.localDocumentOf(account.uid, project)?.let { return@withLock it }
             tempFolder.deleteRecursively() // What a crash left behind.
             tempFolder.mkdirs()
             val temp = File.createTempFile("restore-", ".part", tempFolder)

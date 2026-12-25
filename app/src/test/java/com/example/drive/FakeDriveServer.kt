@@ -113,6 +113,10 @@ class FakeDriveServer : AutoCloseable {
                 exchange.reply(200, answer.toString())
             }
             id !in files -> error(exchange, 404, "notFound")
+            request.header("X-HTTP-Method-Override") == "PATCH" -> {
+                merge(files.getValue(id).properties, JSONObject(request.body.decodeToString()).getJSONObject("appProperties"))
+                exchange.reply(200, json(files.getValue(id)).toString())
+            }
             request.method == "DELETE" -> {
                 files.remove(id)
                 exchange.reply(204)
@@ -141,8 +145,20 @@ class FakeDriveServer : AutoCloseable {
             it.time = ++clock
         } ?: Stored("f${++clock}", "", JSONObject(), bytes, clock).also { files[it.id] = it }
         file.name = session.metadata.getString("name")
-        file.properties = session.metadata.getJSONObject("appProperties")
+        merge(file.properties, session.metadata.getJSONObject("appProperties"))
         exchange.reply(200, json(file).toString())
+    }
+
+    /** As Drive does it: what is not named stays, null removes, and 124 bytes are the limit. */
+    private fun merge(properties: JSONObject, changes: JSONObject) {
+        for (key in changes.keys()) {
+            if (changes.isNull(key)) {
+                properties.remove(key)
+            } else {
+                check((key + changes.getString(key)).toByteArray().size <= 124) { "Property too long" }
+                properties.put(key, changes.getString(key))
+            }
+        }
     }
 
     private fun incomplete(exchange: HttpExchange, received: Int) {

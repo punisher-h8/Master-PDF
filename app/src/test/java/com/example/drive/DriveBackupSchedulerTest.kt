@@ -172,6 +172,10 @@ class DriveBackupSchedulerTest {
             asked { repository.linkDriveBackup("alice", "p1", doc.id) }
             assertEquals(BackupState.PENDING, database.driveBackupDao().find("alice", "p1")!!.state)
             asked { repository.replaceDocumentFile(doc.id, File(context.cacheDir, "new.pdf").apply { writeText("%PDF2 y") }).getOrThrow() }
+            asked { repository.lockDocumentWithPassword(doc, "secret").getOrThrow() }
+            asked { repository.removeDocumentLock(doc) }
+            // It has no project yet: the pass gives it one.
+            asked { repository.importSyncedPdf(source, "From the PC", "pc-1", "sha").getOrThrow() }
             asked { repository.queueDriveDeletion("alice", "p1") }
             assertEquals(BackupState.DELETE, database.driveBackupDao().find("alice", "p1")!!.state)
         } finally {

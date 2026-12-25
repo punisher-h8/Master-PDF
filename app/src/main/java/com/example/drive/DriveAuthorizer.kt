@@ -9,7 +9,9 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 
 /** The only access the app asks for: a hidden folder of its own. Nothing else in Drive is visible to it. */
@@ -31,14 +33,16 @@ class GoogleDriveAuthorizer(context: Context) : DriveAuthorizer {
     private val client = Identity.getAuthorizationClient(context.applicationContext)
 
     override suspend fun token(account: DriveAccount): String {
-        if (account.email.isBlank()) throw DriveRejectedException("no Google account")
+        if (account.email.isBlank()) throw DriveAccountMissingException()
         val request = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(DRIVE_SCOPE)))
             // Without it another account on the phone could be used.
             .setAccount(Account(account.email, "com.google"))
             .build()
         val result = try {
-            client.authorize(request).await()
+            withTimeout(TIMEOUT_MS) { client.authorize(request).await() }
+        } catch (e: TimeoutCancellationException) {
+            throw IOException("Google Play services did not answer")
         } catch (e: ApiException) {
             throw authorizationFailure(e.statusCode)
         }
@@ -56,6 +60,8 @@ class GoogleDriveAuthorizer(context: Context) : DriveAuthorizer {
         }
     }
 }
+
+private const val TIMEOUT_MS = 30_000L
 
 /** Refuses to act for anyone but the signed-in user, whoever still asks after a sign-out. */
 class SignedInAuthorizer(
@@ -78,7 +84,7 @@ internal fun authorizationFailure(statusCode: Int): IOException = when (statusCo
     CommonStatusCodes.NETWORK_ERROR, CommonStatusCodes.TIMEOUT, CommonStatusCodes.INTERRUPTED ->
         IOException("Google Play services has no connection")
     // The account was removed from the phone, or needs its password again.
-    CommonStatusCodes.SIGN_IN_REQUIRED, CommonStatusCodes.INVALID_ACCOUNT, CommonStatusCodes.RESOLUTION_REQUIRED ->
-        DrivePermissionException()
+    CommonStatusCodes.SIGN_IN_REQUIRED, CommonStatusCodes.INVALID_ACCOUNT -> DriveAccountMissingException()
+    CommonStatusCodes.RESOLUTION_REQUIRED -> DrivePermissionException()
     else -> DriveRejectedException("authorization status $statusCode")
 }
