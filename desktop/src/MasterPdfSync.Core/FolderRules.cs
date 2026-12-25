@@ -11,7 +11,7 @@ public enum FolderWarning { None = 0, Cloud = 1, Removable = 2, Network = 4 }
 
 /// <summary>
 /// What there is to say about a folder the user picked. FileCount and Bytes are what would be moved, and
-/// PdfsAlreadyThere are PDFs in the new folder, which phones will be offered.
+/// PdfsAlreadyThere are new PDFs in the new folder, which phones will be offered.
 /// </summary>
 public record FolderCheck(string Folder, FolderProblem? Problem, FolderWarning Warnings, IReadOnlyList<string> Clashes,
     int FileCount, long Bytes, int PdfsAlreadyThere);
@@ -42,7 +42,8 @@ internal sealed class WindowsVolumeInfo : IVolumeInfo
 internal sealed partial class FolderRules(IVolumeInfo volumes)
 {
     /// <param name="move">Whether the files are to be moved there, not only new ones written.</param>
-    public FolderCheck Check(SyncPaths current, string target, bool move)
+    /// <param name="known">Names of PDFs that the program knows from an earlier use of the new folder.</param>
+    public FolderCheck Check(SyncPaths current, string target, bool move, IEnumerable<string>? known = null)
     {
         if (!Path.IsPathFullyQualified(target)) return Refuse(target, FolderProblem.NotWritable);
         target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));
@@ -63,7 +64,8 @@ internal sealed partial class FolderRules(IVolumeInfo volumes)
         FolderProblem? problem = clashes.Count > 0 ? FolderProblem.NameClash
             : move && volumes.FreeBytes(ExistingPart(target)) < bytes ? FolderProblem.NoSpace
             : null;
-        var pdfs = Directory.Exists(target) ? Directory.EnumerateFiles(target, "*.pdf").Count() : 0;
+        var pdfs = !Directory.Exists(target) ? 0 : Directory.EnumerateFiles(target, "*.pdf").Select(Path.GetFileName)
+            .Except(known ?? [], StringComparer.OrdinalIgnoreCase).Count();
         return new FolderCheck(target, problem, WarningsFor(target, place), clashes, files.Count, bytes, pdfs);
     }
 

@@ -162,7 +162,7 @@ public sealed class SyncHost
     }
 
     public Task<FolderCheck> CheckFolderAsync(string target, bool move) =>
-        Task.Run(() => new FolderRules(_options.Volumes).Check(_paths, target, move));
+        Task.Run(() => Check(target, move));
 
     /// <summary>
     /// Goes on in another folder, with the files or without them. Returns how many files could not be taken out
@@ -178,7 +178,7 @@ public sealed class SyncHost
             await ExclusiveAsync(async () =>
             {
                 _closing.Token.ThrowIfCancellationRequested();
-                var check = new FolderRules(_options.Volumes).Check(_paths, target, move);
+                var check = Check(target, move);
                 if (check.Problem is not null) throw new FolderRefusedException(check);
                 var before = State;
                 await HaltAsync().ConfigureAwait(false);
@@ -230,6 +230,9 @@ public sealed class SyncHost
         }
         AddressUsed?.Invoke();
     }
+
+    private FolderCheck Check(string target, bool move) => new FolderRules(_options.Volumes).Check(_paths, target, move,
+        _session?.Registry.For(target).Select(e => e.RelativePath));
 
     // Off the calling thread, which may be the UI's.
     private Task ExclusiveAsync(Func<Task> work) => Task.Run(async () =>

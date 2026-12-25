@@ -177,6 +177,29 @@ public sealed class FolderCheckTests : IDisposable
     }
 
     [Fact]
+    public void PdfsKnownFromBefore_AreNotCountedAsNew()
+    {
+        var target = Folder("used before");
+        File.WriteAllText(Path.Combine(target, "known.pdf"), "");
+        File.WriteAllText(Path.Combine(target, "new.pdf"), "");
+
+        var check = new FolderRules(_volumes).Check(_temp.Paths, target, move: false, known: ["Known.pdf"]);
+
+        Assert.Equal(1, check.PdfsAlreadyThere);
+    }
+
+    [Theory]
+    [InlineData(@"E:\a.pdf", @"E:\", true)] // The whole drive as the folder.
+    [InlineData(@"E:\Images\a.jpg", @"E:\", true)]
+    [InlineData(@"E:\x\a.pdf", @"E:\x", true)]
+    [InlineData(@"E:\x\a.pdf", @"E:\x\", true)]
+    [InlineData(@"E:\x2\a.pdf", @"E:\x", false)]
+    [InlineData(@"E:\x", @"E:\x", false)]
+    [InlineData(@"D:\a.pdf", @"E:\", false)]
+    public void IsInside(string path, string folder, bool expected) =>
+        Assert.Equal(expected, WindowsVolumes.IsInside(path, folder));
+
+    [Fact]
     public void RealVolumes_AnswerForThisComputer()
     {
         var volumes = new WindowsVolumeInfo();

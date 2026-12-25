@@ -19,6 +19,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly Timer _networkTimer = new() { Interval = 2000 };
     private readonly Timer _arrivalTimer = new() { Interval = 3000 };
     private readonly Dictionary<string, int> _arrived = []; // Files per device since the last balloon.
+    private SyncState? _shownState;
     private bool _exiting;
 
     public TrayContext(SyncHost host, WindowPresenter window, EventWaitHandle show)
@@ -76,6 +77,11 @@ internal sealed class TrayContext : ApplicationContext
         var state = _host.State;
         _pauseItem.Enabled = state is not (SyncState.Starting or SyncState.ChangingFolder);
         _pauseItem.Text = CanResume(state) ? UiText.Resume : UiText.Pause;
+        // The window may be closed, and nothing arrives until the folder is back.
+        _tray.Text = state == SyncState.FolderMissing ? UiText.FolderMissingStatus : UiText.AppName;
+        if (state == SyncState.FolderMissing && _shownState != state)
+            _tray.ShowBalloonTip(5000, UiText.FolderMissingStatus, UiText.Ltr(_host.Paths.FilesDir), ToolTipIcon.Warning);
+        _shownState = state;
     });
 
     private static bool CanResume(SyncState state) => state is SyncState.Paused or SyncState.Failed;

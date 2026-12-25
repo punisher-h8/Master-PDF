@@ -29,7 +29,7 @@ internal static partial class WindowsVolumes
 
     /// <summary>The space this user has left in an existing folder. Null if Windows does not say.</summary>
     public static long? FreeBytes(string folder) =>
-        GetDiskFreeSpaceEx(Path.TrimEndingDirectorySeparator(folder) + @"\", out var free, out _, out _)
+        GetDiskFreeSpaceEx(WithSeparator(folder), out var free, out _, out _)
             ? (long)Math.Min(free, long.MaxValue)
             : null;
 
@@ -51,7 +51,10 @@ internal static partial class WindowsVolumes
 
     /// <summary>Whether a path is below a folder. Both are full paths.</summary>
     public static bool IsInside(string path, string folder) =>
-        path.StartsWith(Path.TrimEndingDirectorySeparator(folder) + @"\", StringComparison.OrdinalIgnoreCase);
+        path.StartsWith(WithSeparator(folder), StringComparison.OrdinalIgnoreCase);
+
+    // The root of a drive has one already.
+    private static string WithSeparator(string folder) => folder.EndsWith('\\') ? folder : folder + '\\';
 
     private static DriveType TypeOf(string folder)
     {
