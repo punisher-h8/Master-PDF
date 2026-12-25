@@ -92,6 +92,15 @@ sealed interface AppStrings {
     fun pcLinkPending(count: Int): String
     fun pcLinkSkipped(count: Int): String
     fun pcLinkUnlinkConfirm(name: String): String
+    val pcLinkAddressLabel: String
+    val pcLinkAddressHint: String
+    val pcLinkAddressConnect: String
+    val pcLinkAddressEnter: String
+    val pcLinkAddressInvalid: String
+    val pcLinkAddressOtherDevice: String
+    val pcLinkAddressNoAnswer: String
+    val pcLinkAddressSaved: String
+    val pcLinkConnecting: String
 
     // Auth
     val authTitle: String
@@ -1087,6 +1096,15 @@ object EnglishStrings : AppStrings {
     override fun pcLinkPending(count: Int) = "Waiting to send: $count"
     override fun pcLinkSkipped(count: Int) = "Could not be sent: $count (too large or unreadable)"
     override fun pcLinkUnlinkConfirm(name: String) = "Unlink from $name? Files already on both devices stay."
+    override val pcLinkAddressLabel = "Computer's address"
+    override val pcLinkAddressHint = "Shown by Master PDF Sync on the computer."
+    override val pcLinkAddressConnect = "Connect"
+    override val pcLinkAddressEnter = "Enter address"
+    override val pcLinkAddressInvalid = "Enter an address on your network, like 192.168.100.3 or 192.168.100.3:53317."
+    override val pcLinkAddressOtherDevice = "Another device answered at this address, not your computer. Nothing was changed."
+    override val pcLinkAddressNoAnswer = "Nothing answered at this address. Nothing was changed."
+    override val pcLinkAddressSaved = "Connected. The address was saved."
+    override val pcLinkConnecting = "Connecting…"
 }
 
 object ArabicStrings : AppStrings {
@@ -1528,6 +1546,15 @@ object ArabicStrings : AppStrings {
     override fun pcLinkPending(count: Int) = "بانتظار الإرسال: $count"
     override fun pcLinkSkipped(count: Int) = "تعذّر إرسال: $count (كبيرة جدًا أو غير قابلة للقراءة)"
     override fun pcLinkUnlinkConfirm(name: String) = "إلغاء الربط بـ $name؟ تبقى الملفات الموجودة على الجهازين كما هي."
+    override val pcLinkAddressLabel = "عنوان الكمبيوتر"
+    override val pcLinkAddressHint = "يعرضه برنامج Master PDF Sync على الكمبيوتر."
+    override val pcLinkAddressConnect = "اتصال"
+    override val pcLinkAddressEnter = "أدخل العنوان"
+    override val pcLinkAddressInvalid = "أدخل عنوانًا على شبكتك، مثل 192.168.100.3 أو 192.168.100.3:53317."
+    override val pcLinkAddressOtherDevice = "ردّ على هذا العنوان جهاز آخر وليس كمبيوترك. لم يتغير شيء."
+    override val pcLinkAddressNoAnswer = "لم يردّ أحد على هذا العنوان. لم يتغير شيء."
+    override val pcLinkAddressSaved = "تم الاتصال وحُفظ العنوان."
+    override val pcLinkConnecting = "جارٍ الاتصال…"
 }
 
 fun stringsFor(language: AppLanguage): AppStrings =

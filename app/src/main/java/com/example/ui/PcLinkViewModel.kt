@@ -12,8 +12,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppPreferencesRepository
 import com.example.data.FolioDatabase
 import com.example.data.PcLink
+import com.example.sync.AddressResult
 import com.example.sync.PairResult
 import com.example.sync.PairingPayload
+import com.example.sync.PcAddress
 import com.example.sync.PcStatus
 import com.example.sync.PcSyncEngine
 import com.example.sync.PcSyncScheduler
@@ -41,10 +43,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** What is being done for the screen. */
-enum class PcLinkActivity { LINKING, SYNCING, UNLINKING }
+enum class PcLinkActivity { LINKING, SYNCING, UNLINKING, CONNECTING }
 
 /** Something to tell the user. The screen puts it into words. */
-enum class PcLinkMessage { INVALID_CODE, CODE_EXPIRED, FAILED, WIFI_NEEDED, SCANNER_UNAVAILABLE }
+enum class PcLinkMessage {
+    INVALID_CODE, CODE_EXPIRED, FAILED, WIFI_NEEDED, SCANNER_UNAVAILABLE,
+    ADDRESS_INVALID, ADDRESS_OTHER_DEVICE, ADDRESS_NO_ANSWER, ADDRESS_SAVED;
+
+    /** About the address the user typed. */
+    val aboutAddress: Boolean
+        get() = this == ADDRESS_INVALID || this == ADDRESS_OTHER_DEVICE ||
+            this == ADDRESS_NO_ANSWER || this == ADDRESS_SAVED
+}
 
 /** How far the sending is. */
 data class PcLinkProgress(val sent: Int, val total: Int)
@@ -204,6 +214,11 @@ class PcLinkViewModel internal constructor(
             if (last == null) work.reached(link, null)
             try {
                 val status = engine.checkPc() ?: return@launch
+                // A search that began before the user connected to another address says nothing about it.
+                val now = prefs.pcLinkFlow.first()
+                if (status == PcStatus.UNREACHABLE && now != null &&
+                    (now.lastHost != link.lastHost || now.port != link.port)
+                ) return@launch
                 work.reached(link, status != PcStatus.UNREACHABLE)
                 if (status == PcStatus.OK) {
                     val outdated = setOf(PcLinkMessage.FAILED, PcLinkMessage.WIFI_NEEDED)
@@ -255,6 +270,27 @@ class PcLinkViewModel internal constructor(
                 PairResult.PAIRED -> sync(manual = false)
                 PairResult.CODE_REFUSED -> work.show(PcLinkMessage.CODE_EXPIRED)
                 PairResult.UNREACHABLE -> work.show(notReached())
+            }
+        }
+    }
+
+    /** Tries the address of the PC that the user typed, and syncs if it is the paired one. */
+    fun connect(text: String) {
+        if (work.status.value.activity != null) return
+        val address = PcAddress.parse(text) ?: return work.show(PcLinkMessage.ADDRESS_INVALID)
+        work.run(PcLinkActivity.CONNECTING) {
+            val link = prefs.pcLinkFlow.first() ?: return@run
+            when (engine.useAddress(address)) {
+                AddressResult.SAVED -> {
+                    work.reached(link, true)
+                    work.show(PcLinkMessage.ADDRESS_SAVED)
+                    sync(manual = false)
+                }
+                // The screen shows that the link was removed.
+                AddressResult.REVOKED -> Unit
+                AddressResult.OTHER_DEVICE -> work.show(PcLinkMessage.ADDRESS_OTHER_DEVICE)
+                AddressResult.NO_ANSWER -> work.show(PcLinkMessage.ADDRESS_NO_ANSWER)
+                AddressResult.NO_WIFI -> work.show(PcLinkMessage.WIFI_NEEDED)
             }
         }
     }

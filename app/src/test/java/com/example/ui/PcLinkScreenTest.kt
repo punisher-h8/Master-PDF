@@ -13,6 +13,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
 import com.example.data.AppLanguage
 import androidx.test.core.app.ApplicationProvider
@@ -63,7 +65,8 @@ class PcLinkScreenTest {
         onSyncNow = { calls += "sync" },
         onSetEnabled = { calls += "enabled $it" },
         onSendPrevious = { calls += "previous" },
-        onUnlink = { calls += "unlink" }
+        onUnlink = { calls += "unlink" },
+        onConnect = { calls += "connect $it" }
     )
 
     private fun text(value: String) = compose.onNodeWithText(value)
@@ -206,6 +209,55 @@ class PcLinkScreenTest {
         } finally {
             runBlocking { prefs.setPcLink(null) }
         }
+    }
+
+    private fun field() = compose.onNodeWithTag("pc_link_address")
+
+    @Test
+    fun unreachable_offersTheComputersAddress() {
+        show(linked.copy(reachable = false))
+        text(s.pcLinkAddressEnter).assertDoesNotExist()
+        compose.onNodeWithTag("pc_link_connect").assertIsNotEnabled()
+        field().performScrollTo().performTextInput("192.168.1.9")
+        click(s.pcLinkAddressConnect)
+        assertEquals(listOf("connect 192.168.1.9"), calls)
+    }
+
+    @Test
+    fun reachable_keepsTheAddressBehindASmallButton() {
+        show(linked)
+        field().assertDoesNotExist()
+        click(s.pcLinkAddressEnter)
+        field().performScrollTo().performTextInput("10.0.0.2:53318")
+        field().performImeAction()
+        assertEquals(listOf("connect 10.0.0.2:53318"), calls)
+    }
+
+    @Test
+    fun notLinkedOrRevoked_offersNoAddress() {
+        show(linked.copy(revoked = true, reachable = false))
+        field().assertDoesNotExist()
+        text(s.pcLinkAddressEnter).assertDoesNotExist()
+    }
+
+    @Test
+    fun aFailedAddress_isSaidOnce_whereTheFieldIs() {
+        show(linked.copy(reachable = false, message = PcLinkMessage.ADDRESS_OTHER_DEVICE))
+        text(s.pcLinkAddressOtherDevice).assertExists()
+    }
+
+    @Test
+    fun aSavedAddress_isSaid_thoughTheFieldHasClosed() {
+        show(linked.copy(message = PcLinkMessage.ADDRESS_SAVED))
+        text(s.pcLinkAddressSaved).assertExists()
+        field().assertDoesNotExist()
+    }
+
+    @Test
+    fun connecting_saysSo_andWaits() {
+        show(linked.copy(reachable = false, activity = PcLinkActivity.CONNECTING))
+        text(s.pcLinkConnecting).assertExists()
+        compose.onNodeWithTag("pc_link_connect").assertIsNotEnabled()
     }
 
     @Test

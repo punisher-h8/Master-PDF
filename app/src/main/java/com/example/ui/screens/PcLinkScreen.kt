@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,8 +38,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -58,6 +63,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,6 +105,7 @@ fun PcLinkScreen(viewModel: PcLinkViewModel, onBack: () -> Unit, modifier: Modif
         onSetEnabled = viewModel::setEnabled,
         onSendPrevious = viewModel::sendPrevious,
         onUnlink = viewModel::unlink,
+        onConnect = viewModel::connect,
         modifier = modifier
     )
 }
@@ -111,12 +120,18 @@ fun PcLinkContent(
     onSetEnabled: (Boolean) -> Unit,
     onSendPrevious: () -> Unit,
     onUnlink: () -> Unit,
+    onConnect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val tap = rememberUiFeedbackAction()
     val toggle = rememberUiFeedbackAction(UiSoundType.TOGGLE)
     var confirmingUnlink by rememberSaveable { mutableStateOf(false) }
+    var addressOpened by rememberSaveable { mutableStateOf(false) }
+    var address by rememberSaveable { mutableStateOf("") }
+    // Offered at once when the PC is away, and otherwise behind a small button.
+    val offersAddress = state.linked && !state.revoked
+    val showsAddress = offersAddress && (state.reachable == false || addressOpened)
 
     // Sets the colour of the text, which would otherwise be black in dark mode too.
     Surface(color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground, modifier = modifier) {
@@ -134,6 +149,7 @@ fun PcLinkContent(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(16.dp),
@@ -143,9 +159,14 @@ fun PcLinkContent(
                 if (progress != null) {
                     ProgressRow(progress, strings)
                 } else {
-                    state.activity?.let { BusyRow(it, strings) }
+                    // What concerns the address is said next to its field.
+                    state.activity
+                        ?.takeUnless { showsAddress && it == PcLinkActivity.CONNECTING }
+                        ?.let { BusyRow(it, strings) }
                 }
-                state.message?.let { Notice(it.text(strings)) }
+                state.message
+                    ?.takeUnless { showsAddress && it.aboutAddress }
+                    ?.let { MessageNotice(it, strings) }
 
                 if (!state.linked) {
                     LinkCard {
@@ -171,6 +192,23 @@ fun PcLinkContent(
                             onSyncNow = { tap(); onSyncNow() },
                             onSendPrevious = { tap(); onSendPrevious() }
                         )
+                        if (showsAddress) {
+                            AddressCard(
+                                state,
+                                strings,
+                                address = address,
+                                onAddressChange = { address = it },
+                                onConnect = { tap(); onConnect(address) }
+                            )
+                        } else {
+                            TextButton(
+                                onClick = { tap(); addressOpened = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .testTag("pc_link_enter_address")
+                            ) {
+                                Text(strings.pcLinkAddressEnter)
+                            }
+                        }
                         // A PC that was set up again cannot be reached over the old link.
                         if (state.reachable == false) {
                             ScanButton(strings, enabled = !state.busy) { tap(); onScan() }
@@ -243,6 +281,7 @@ private fun BusyRow(activity: PcLinkActivity, strings: AppStrings) {
             PcLinkActivity.LINKING -> Text(strings.pcLinkLinking)
             PcLinkActivity.SYNCING -> Text(strings.pcLinkSyncing)
             PcLinkActivity.UNLINKING -> Unit
+            PcLinkActivity.CONNECTING -> Text(strings.pcLinkConnecting)
         }
     }
 }
@@ -259,11 +298,63 @@ private fun ProgressRow(progress: PcLinkProgress, strings: AppStrings) {
 }
 
 @Composable
-private fun Notice(text: String) {
+private fun AddressCard(
+    state: PcLinkUiState,
+    strings: AppStrings,
+    address: String,
+    onAddressChange: (String) -> Unit,
+    onConnect: () -> Unit
+) {
+    val ready = !state.busy && address.isNotBlank()
+    LinkCard {
+        OutlinedTextField(
+            value = address,
+            onValueChange = onAddressChange,
+            label = { Text(strings.pcLinkAddressLabel) },
+            placeholder = { Text("192.168.100.3:53317") },
+            supportingText = { Text(strings.pcLinkAddressHint) },
+            singleLine = true,
+            // An address reads from left to right in either language.
+            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { if (ready) onConnect() }),
+            modifier = Modifier.fillMaxWidth().testTag("pc_link_address")
+        )
+        if (state.activity == PcLinkActivity.CONNECTING) BusyRow(PcLinkActivity.CONNECTING, strings)
+        state.message?.takeIf { it.aboutAddress }?.let { MessageNotice(it, strings) }
+        Button(
+            onClick = onConnect,
+            enabled = ready,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pc_link_connect")
+        ) {
+            Text(strings.pcLinkAddressConnect)
+        }
+    }
+}
+
+/** What the user is told: as a warning, unless it is good news. */
+@Composable
+private fun MessageNotice(message: PcLinkMessage, strings: AppStrings) {
+    val good = message == PcLinkMessage.ADDRESS_SAVED
+    val colors = MaterialTheme.colorScheme
+    Notice(
+        message.text(strings),
+        color = if (good) colors.primaryContainer else colors.errorContainer,
+        contentColor = if (good) colors.onPrimaryContainer else colors.onErrorContainer
+    )
+}
+
+@Composable
+private fun Notice(
+    text: String,
+    color: Color = MaterialTheme.colorScheme.errorContainer,
+    contentColor: Color = MaterialTheme.colorScheme.onErrorContainer
+) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
-        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        color = color,
+        contentColor = contentColor,
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(14.dp))
@@ -276,6 +367,10 @@ private fun PcLinkMessage.text(strings: AppStrings) = when (this) {
     PcLinkMessage.FAILED -> strings.pcLinkFailed
     PcLinkMessage.WIFI_NEEDED -> strings.pcLinkWifiOnly
     PcLinkMessage.SCANNER_UNAVAILABLE -> strings.pcLinkScannerUnavailable
+    PcLinkMessage.ADDRESS_INVALID -> strings.pcLinkAddressInvalid
+    PcLinkMessage.ADDRESS_OTHER_DEVICE -> strings.pcLinkAddressOtherDevice
+    PcLinkMessage.ADDRESS_NO_ANSWER -> strings.pcLinkAddressNoAnswer
+    PcLinkMessage.ADDRESS_SAVED -> strings.pcLinkAddressSaved
 }
 
 @Composable

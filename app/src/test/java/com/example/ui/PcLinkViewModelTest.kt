@@ -16,6 +16,8 @@ import com.example.data.PdfRepository
 import com.example.sync.FakePc
 import com.example.sync.PairingPayload
 import com.example.sync.PcEndpoint
+import com.example.sync.PcProbe
+import com.example.sync.noNetwork
 import com.example.sync.PcStatus
 import com.example.sync.PcSyncContent
 import com.example.sync.PcSyncEngine
@@ -70,6 +72,9 @@ class PcLinkViewModelTest {
     private var onFind: suspend () -> Unit = {}
     private var finds = 0
     private var clock = 0L
+    private var probed = PcProbe.PAIRED
+    private val probes = mutableListOf<PcEndpoint>()
+    private var onProbe: suspend () -> Unit = {}
     private val link = PcLink("Desk", "a".repeat(64), "token", 53317, emptyList(), null, enabled = true, pairedAt = 1L)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val work = PcLinkWork(scope)
@@ -94,7 +99,8 @@ class PcLinkViewModelTest {
             backoff = RetryBackoff { 0L },
             uploadBackoff = RetryBackoff { 0L },
             outOfMemory = mutableSetOf(),
-            background = CoroutineScope(Dispatchers.Unconfined)
+            background = CoroutineScope(Dispatchers.Unconfined),
+            probe = { _, endpoint, _ -> probes.add(endpoint); onProbe(); probed }
         )
         runBlocking { prefs.setPcLink(null) }
         addWifiNetwork(context)
@@ -421,6 +427,71 @@ class PcLinkViewModelTest {
             syncDao.upsert(SyncItemEntity(kind = "PDF", localKey = "1", fingerprint = "x", sentSha256 = null, state = "SKIPPED"))
         }
         viewModel().await { it.skipped == 1 }
+    }
+
+    @Test
+    fun aTypedAddressThatAnswers_isSaved_saidSo_andSyncs() {
+        linked()
+        addDocument("A")
+        val vm = viewModel()
+        vm.connect("١٩٢.١٦٨.١.٩:٥٣٣٢٠")
+        val done = vm.await { !it.busy && it.message == PcLinkMessage.ADDRESS_SAVED && it.reachable == true && it.lastSyncAt != null }
+        assertNull(done.progress)
+        assertEquals(listOf(PcEndpoint("192.168.1.9", 53320)), probes)
+        assertEquals("192.168.1.9", runBlocking { prefs.pcLinkFlow.first() }!!.lastHost)
+        assertEquals(1, pc.uploads.size)
+    }
+
+    @Test
+    fun aTypedAddressThatFails_saysWhy_andChangesNothing() {
+        linked()
+        val vm = viewModel()
+        vm.connect("desk.local")
+        vm.await { it.message == PcLinkMessage.ADDRESS_INVALID }
+        assertTrue(probes.isEmpty())
+
+        probed = PcProbe.OTHER_DEVICE
+        vm.connect("192.168.1.9:53317")
+        vm.await { !it.busy && it.message == PcLinkMessage.ADDRESS_OTHER_DEVICE }
+        probed = PcProbe.NO_ANSWER
+        vm.connect("192.168.1.9:53317")
+        vm.await { !it.busy && it.message == PcLinkMessage.ADDRESS_NO_ANSWER }
+        noNetwork(context)
+        vm.connect("192.168.1.9:53317")
+        vm.await { !it.busy && it.message == PcLinkMessage.WIFI_NEEDED }
+        assertEquals(link, runBlocking { prefs.pcLinkFlow.first() })
+    }
+
+    @Test
+    fun whileTryingAnAddress_itSaysConnecting() {
+        linked()
+        val vm = viewModel()
+        val release = CompletableDeferred<Unit>()
+        onProbe = { release.await() }
+        vm.connect("192.168.1.9")
+        vm.await { it.activity == PcLinkActivity.CONNECTING }
+        release.complete(Unit)
+        vm.await { !it.busy }
+    }
+
+    @Test
+    fun aSearchForTheOldAddressThatEndsLate_doesNotUndoAConnection() {
+        linked()
+        found = null
+        val release = CompletableDeferred<Unit>()
+        onFind = { if (finds == 1) release.await() }
+        pc.status = PcStatus.OK
+        val vm = viewModel()
+        vm.await { it.linked }
+        vm.refreshStatus()
+        runBlocking { withTimeout(10_000) { while (finds < 1) delay(10) } }
+        found = PcEndpoint("192.168.1.9", 53317)
+        vm.connect("192.168.1.9:53317")
+        vm.await { !it.busy && it.reachable == true }
+        found = null
+        release.complete(Unit)
+        runBlocking { delay(300) }
+        assertEquals(true, vm.await { true }.reachable)
     }
 
     @Test

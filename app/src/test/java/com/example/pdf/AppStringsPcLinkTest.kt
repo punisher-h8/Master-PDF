@@ -40,7 +40,16 @@ class AppStringsPcLinkTest {
         s.pcLinkScannerUnavailable,
         s.pcLinkNotLinked,
         s.pcLinkCodeExpired,
-        s.pcLinkProgress(2, 5)
+        s.pcLinkProgress(2, 5),
+        s.pcLinkAddressLabel,
+        s.pcLinkAddressHint,
+        s.pcLinkAddressConnect,
+        s.pcLinkAddressEnter,
+        s.pcLinkAddressInvalid,
+        s.pcLinkAddressOtherDevice,
+        s.pcLinkAddressNoAnswer,
+        s.pcLinkAddressSaved,
+        s.pcLinkConnecting
     )
 
     @Test

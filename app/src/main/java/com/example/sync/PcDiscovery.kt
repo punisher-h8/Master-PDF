@@ -26,8 +26,8 @@ object PcDiscovery {
     private const val RESOLVE_RETRY_MS = 200L
 
     // The PC takes the first of these that is free each time it starts.
-    private val PC_PORTS = 53317..53327
-    private const val OTHER_PORT_CONNECT_TIMEOUT_MS = 1_000
+    internal val PC_PORTS = 53317..53327
+    internal const val OTHER_PORT_CONNECT_TIMEOUT_MS = 1_000
     private const val SEARCH_DEADLINE_MS = 25_000L
 
     // Older Android versions fail a resolve while another one is running.

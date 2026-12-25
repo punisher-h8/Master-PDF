@@ -22,6 +22,7 @@ import java.net.ConnectException
 import java.net.SocketException
 import java.net.URL
 import java.security.MessageDigest
+import java.security.cert.CertificateException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
@@ -29,6 +30,9 @@ import javax.net.ssl.HttpsURLConnection
 enum class UploadResult { SAVED, UNCHANGED, BUSY, REJECTED, UNAUTHORIZED }
 
 enum class PcStatus { OK, UNAUTHORIZED, UNREACHABLE }
+
+/** Who answers at an address. [OTHER_DEVICE] holds another certificate and was told nothing. */
+enum class PcProbe { PAIRED, UNAUTHORIZED, OTHER_DEVICE, NO_ANSWER }
 
 data class PcFile(val fileId: String, val name: String, val sha256: String, val size: Long)
 
@@ -104,18 +108,26 @@ class PcSyncClient internal constructor(
 
     suspend fun status(): Boolean = checkStatus() == PcStatus.OK
 
-    override suspend fun checkStatus(): PcStatus = try {
+    override suspend fun checkStatus(): PcStatus = when (probe()) {
+        PcProbe.PAIRED -> PcStatus.OK
+        PcProbe.UNAUTHORIZED -> PcStatus.UNAUTHORIZED
+        PcProbe.OTHER_DEVICE, PcProbe.NO_ANSWER -> PcStatus.UNREACHABLE
+    }
+
+    suspend fun probe(): PcProbe = try {
         request("GET", "/v1/status", configure = {
             readTimeout = minOf(readTimeoutMs, STATUS_READ_TIMEOUT_MS)
         }) { connection ->
             when (connection.responseCode) {
-                200 -> PcStatus.OK
-                401 -> PcStatus.UNAUTHORIZED
-                else -> PcStatus.UNREACHABLE
+                200 -> PcProbe.PAIRED
+                401 -> PcProbe.UNAUTHORIZED
+                else -> PcProbe.NO_ANSWER
             }
         }
     } catch (e: IOException) {
-        PcStatus.UNREACHABLE
+        // The pinned trust manager's refusal is somewhere down the chain of causes.
+        val refused = generateSequence<Throwable>(e) { it.cause }.any { it is CertificateException }
+        if (refused) PcProbe.OTHER_DEVICE else PcProbe.NO_ANSWER
     }
 
     override suspend fun changes(since: Long?): ChangesAnswer = request(

@@ -39,6 +39,9 @@ data class SyncOutcome(
 /** How an attempt to pair ended. */
 enum class PairResult { PAIRED, CODE_REFUSED, UNREACHABLE }
 
+/** How an address the user typed turned out. Only [SAVED] and [REVOKED] change anything. */
+enum class AddressResult { SAVED, REVOKED, OTHER_DEVICE, NO_ANSWER, NO_WIFI }
+
 /** Sends this phone's documents and images to the paired PC and takes in the PC's PDFs. */
 class PcSyncEngine internal constructor(
     context: Context,
@@ -54,7 +57,17 @@ class PcSyncEngine internal constructor(
     /** Items there was not enough memory to prepare, once, as kind, key and fingerprint. */
     private val outOfMemory: MutableSet<Triple<String, String, String>> = outOfMemoryItems,
     /** For what nobody waits for. */
-    private val background: CoroutineScope = backgroundScope
+    private val background: CoroutineScope = backgroundScope,
+    /** Asks who answers at an address. A quick one is one of many to try. */
+    private val probe: suspend (PcLink, PcEndpoint, quick: Boolean) -> PcProbe = { link, endpoint, quick ->
+        val app = context.applicationContext
+        val client = if (!quick) {
+            PcSyncClient(link, endpoint, app)
+        } else {
+            PcSyncClient(link, endpoint, app, PcDiscovery.OTHER_PORT_CONNECT_TIMEOUT_MS, STATUS_READ_TIMEOUT_MS)
+        }
+        client.probe()
+    }
 ) {
     constructor(
         context: Context,
@@ -122,6 +135,27 @@ class PcSyncEngine internal constructor(
         val status = clientFactory(link, endpoint).checkStatus()
         if (status == PcStatus.UNAUTHORIZED) prefs.setPcRevoked(link.deviceToken)
         status
+    }
+
+    /**
+     * Tries the address the user typed for the paired PC, with its certificate, and remembers it if
+     * that PC answers there. It takes no lock: it must not wait for a pass that is looking for the PC.
+     */
+    suspend fun useAddress(address: PcAddress): AddressResult = withContext(Dispatchers.IO) {
+        val link = prefs.pcLinkFlow.first() ?: return@withContext AddressResult.NO_ANSWER
+        if (lanNetwork(app) == null) return@withContext AddressResult.NO_WIFI
+        var otherDevice = false
+        for ((index, endpoint) in address.endpoints(link.port).withIndex()) {
+            val answer = probe(link, endpoint, index > 0)
+            if (answer == PcProbe.PAIRED || answer == PcProbe.UNAUTHORIZED) {
+                prefs.setPcLastEndpoint(link.fingerprintHex, endpoint.host, endpoint.port)
+                if (answer == PcProbe.PAIRED) return@withContext AddressResult.SAVED
+                prefs.setPcRevoked(link.deviceToken)
+                return@withContext AddressResult.REVOKED
+            }
+            if (answer == PcProbe.OTHER_DEVICE) otherDevice = true
+        }
+        if (otherDevice) AddressResult.OTHER_DEVICE else AddressResult.NO_ANSWER
     }
 
     /**
