@@ -18,6 +18,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly RegisteredWaitHandle _showWait;
     private readonly Timer _networkTimer = new() { Interval = 2000 };
     private readonly Timer _arrivalTimer = new() { Interval = 3000 };
+    private readonly DriveWatch _drive;
     private readonly Dictionary<string, int> _arrived = []; // Files per device since the last balloon.
     private SyncState? _shownState;
     private bool _exiting;
@@ -52,6 +53,7 @@ internal sealed class TrayContext : ApplicationContext
         };
         _arrivalTimer.Tick += (_, _) => ShowArrivals();
 
+        _drive = new DriveWatch(_host.ReleaseFolder, _host.TakeFolderBack);
         _host.StateChanged += OnStateChanged;
         _host.Arrived += OnArrived;
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
@@ -75,6 +77,9 @@ internal sealed class TrayContext : ApplicationContext
     private void OnStateChanged() => Post(() =>
     {
         var state = _host.State;
+        // Only while the folder is held anyway. On a removable drive it never is.
+        if (state != SyncState.Running) _drive.Watch(null);
+        else if (_host.IsWatching) _drive.Watch(_host.Paths.FilesDir);
         _pauseItem.Enabled = state is not (SyncState.Starting or SyncState.ChangingFolder);
         _pauseItem.Text = CanResume(state) ? UiText.Resume : UiText.Pause;
         // The window may be closed, and nothing arrives until the folder is back.
@@ -187,6 +192,7 @@ internal sealed class TrayContext : ApplicationContext
         _showWait.Unregister(null);
         _networkTimer.Dispose();
         _arrivalTimer.Dispose();
+        _drive.Dispose();
         _tray.Visible = false;
         _window.Form.Hide();
     }

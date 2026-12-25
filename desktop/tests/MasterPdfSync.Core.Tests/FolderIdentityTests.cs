@@ -226,4 +226,25 @@ public sealed class FolderIdentityTests : IDisposable
 
         Assert.False(store.Scan(new HashSet<string>()).Incomplete);
     }
+
+    [Fact] // Windows moved the user's documents, and the hidden marker was lost on the way.
+    public async Task DefaultFolder_IsTheSameOneAfterItsPathChanged()
+    {
+        var here = _a with { IsDefault = true };
+        var there = _b with { IsDefault = true, CreateFilesDir = true };
+        var store = Open(here);
+        await Send(store, "one", "doc");
+        await Send(store, "pixels", "scan.jpg", ItemKind.Image);
+        File.WriteAllText(In(_a, "pc.pdf"), "mine");
+        var id = Assert.Single(store.ListPcFiles()).FileId;
+        Move(_a, _b);
+        DeleteMarker(_b);
+        File.WriteAllText(In(_b, "doc.pdf"), "edited after the move");
+
+        var moved = Open(there);
+
+        Assert.Equal(id, Assert.Single(moved.ListPcFiles()).FileId);
+        Assert.Equal(ReceiveResult.Unchanged, await Send(moved, "pixels", "scan.jpg", ItemKind.Image));
+        Assert.DoesNotContain("files", File.ReadAllText(Path.Combine(_a.StateDir, "folders.json"))); // No path at all.
+    }
 }

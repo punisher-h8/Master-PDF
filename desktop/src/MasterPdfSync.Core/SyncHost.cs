@@ -75,7 +75,8 @@ public sealed class SyncHost
     /// </summary>
     public bool IsOtherFolderThere { get; private set; }
 
-    internal bool IsWatching => _session?.Monitor.IsWatching == true;
+    /// <summary>Whether a handle of the folder is held, to hear of changes in it.</summary>
+    public bool IsWatching => _session?.Monitor.IsWatching == true;
     public SyncState State { get; private set; } = SyncState.Starting;
     public int? Port => _port is > 0 and var port ? port : null;
 
