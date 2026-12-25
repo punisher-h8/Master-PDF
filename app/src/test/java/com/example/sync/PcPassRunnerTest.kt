@@ -59,6 +59,17 @@ class PcPassRunnerTest {
     }
 
     @Test
+    fun aPassSaysWhenItStartsAndEnds() = runTest {
+        val logs = mutableListOf<String>()
+        val runner = PcPassRunner(backgroundScope) { logs.add(it) }
+        runner.request { true }
+        runCurrent()
+        runner.request { throw IOException("x") }
+        runCurrent()
+        assertEquals(listOf("pass started", "pass ended reached=true", "pass started", "pass ended reached=false"), logs)
+    }
+
+    @Test
     fun anErrorInAPass_isContained_andTheNextOneRuns() = runTest {
         val runner = PcPassRunner(backgroundScope)
         val failed = runner.request { throw StackOverflowError() }

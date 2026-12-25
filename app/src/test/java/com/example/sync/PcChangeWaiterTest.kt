@@ -42,6 +42,7 @@ class PcChangeWaiterTest {
     }
 
     private val asked = mutableListOf<Asked>()
+    private val logs = mutableListOf<String>()
 
     private fun TestScope.waiter() = PcChangeWaiter(
         links = links,
@@ -62,7 +63,8 @@ class PcChangeWaiterTest {
         onChanged = { passes++; pass() },
         onRevoked = { revoked.add(it) },
         onBackground = { backgrounds++ },
-        now = { currentTime }
+        now = { currentTime },
+        log = { logs.add(it) }
     )
 
     private fun TestScope.start(waiter: PcChangeWaiter = waiter()): Job {
@@ -89,6 +91,40 @@ class PcChangeWaiterTest {
     private fun TestScope.wait(ms: Long) {
         advanceTimeBy(ms)
         runCurrent()
+    }
+
+    @Test
+    fun anOlderPcIsAskedAgainAtEachReturnToTheApp_notOnlyAtTheNextProcess() = runTest {
+        val waiter = waiter()
+        val job = start(waiter)
+        reply(ChangesAnswer.NotSupported, after = 0)
+        wait(10 * 60_000)
+        assertEquals(1, asked.size)
+        job.cancel()
+        runCurrent()
+
+        // The program on the computer was updated meanwhile.
+        start(waiter)
+        assertEquals(2, asked.size)
+        assertEquals(null, asked.last().since)
+    }
+
+    @Test
+    fun everyStateChangeIsLogged_withoutAnythingPrivate() = runTest {
+        val job = start()
+        answer(100, after = 5)
+        fail(after = 30)
+        wait(2_000)
+        reply(ChangesAnswer.NotSupported, after = 0)
+        job.cancel()
+        runCurrent()
+        val all = logs.joinToString("\n")
+        for (expected in listOf(
+            "started", "network up", "asking since=none", "answered changed after 5 ms", "pass started",
+            "pass finished complete=true", "asking since=set", "failed IOException", "backing off 2000 ms",
+            "not supported", "stopped"
+        )) assertTrue("$expected in:\n$all", logs.any { it == expected })
+        for (secret in listOf("token", "192.168", "53317", "Desk")) assertTrue(secret, !all.contains(secret))
     }
 
     @Test
@@ -170,13 +206,11 @@ class PcChangeWaiterTest {
     @Test
     fun notFound_turnsItOffUntilTheNextLink() = runTest {
         val waiter = waiter()
-        val job = start(waiter)
+        start(waiter)
         reply(ChangesAnswer.NotSupported, after = 0)
         wait(10 * 60_000)
         assertEquals(1, asked.size)
-        // Nor after coming back, at another address, or switched off and on.
-        job.cancel()
-        start(waiter)
+        // Nor at another address, or switched off and on.
         links.value = link.copy(lastHost = "192.168.1.9")
         runCurrent()
         links.value = link.copy(enabled = false)
@@ -189,6 +223,17 @@ class PcChangeWaiterTest {
         runCurrent()
         assertEquals("second", asked.last().token)
         assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun aSearchIsLogged_andACancelledWaitSaysSo() = runTest {
+        start()
+        fail()
+        wait(2_000)
+        links.value = link.copy(deviceToken = "second", pairedAt = 2L)
+        runCurrent()
+        assertTrue(logs.contains("searching"))
+        assertTrue(logs.contains("cancelled"))
     }
 
     @Test
@@ -257,7 +302,7 @@ class PcChangeWaiterTest {
 
     @Test
     fun aPassInProgress_outlivesAnotherAddressAndTheBackground() = runTest {
-        val runner = PcPassRunner(backgroundScope)
+        val runner = PcPassRunner(backgroundScope) {}
         val release = CompletableDeferred<Unit>()
         var finished = 0
         pass = { runner.request { release.await(); finished++; true }.await() }

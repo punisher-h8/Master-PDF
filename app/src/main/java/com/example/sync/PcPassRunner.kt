@@ -16,7 +16,10 @@ import kotlinx.coroutines.launch
  * one runs and at most one waits. They run in [scope], so that whoever asked can stop waiting without
  * ending a transfer.
  */
-class PcPassRunner internal constructor(private val scope: CoroutineScope) {
+class PcPassRunner internal constructor(
+    private val scope: CoroutineScope,
+    private val log: (String) -> Unit = { Log.i("PcPassRunner", it) }
+) {
 
     private class Pass(val work: suspend () -> Boolean) {
         /** What the pass reported; false if it failed, was cancelled or never ran. */
@@ -52,6 +55,7 @@ class PcPassRunner internal constructor(private val scope: CoroutineScope) {
     private fun start(pass: Pass) {
         var reached = false
         val job = scope.launch {
+            log("pass started")
             try {
                 reached = pass.work()
             } catch (e: CancellationException) {
@@ -69,6 +73,7 @@ class PcPassRunner internal constructor(private val scope: CoroutineScope) {
 
     @Synchronized
     private fun finished(pass: Pass, reached: Boolean) {
+        log("pass ended reached=$reached")
         running = null
         pass.reached.complete(reached)
         waiting?.let {

@@ -62,7 +62,8 @@ class PcChangeWaiter internal constructor(
     private val onChanged: suspend () -> Boolean,
     private val onRevoked: suspend (deviceToken: String) -> Unit,
     private val onBackground: () -> Unit,
-    private val now: () -> Long
+    private val now: () -> Long,
+    private val log: (String) -> Unit = { Log.i("PcChangeWaiter", it) }
 ) {
     private val single = Mutex()
 
@@ -81,6 +82,9 @@ class PcChangeWaiter internal constructor(
 
     /** Runs until cancelled. A second call waits for the first to end. */
     suspend fun run() = single.withLock {
+        log("started")
+        // A program on the computer that was older when the app started may have been updated since.
+        unsupported.clear()
         try {
             links.map { link -> link?.takeIf { it.isActive } }
                 // Another address is used at once; other changes leave the request waiting.
@@ -94,20 +98,32 @@ class PcChangeWaiter internal constructor(
                     if (link != null) {
                         guarded {
                             lan.distinctUntilChanged().collectLatest { network ->
+                                log(if (network != null) "network up" else "network down")
                                 if (network != null) guarded { waitOn(link, network) }
                             }
                         }
                     }
                 }
         } finally {
+            log("stopped")
             onBackground()
         }
     }
 
     private suspend fun waitOn(link: PcLink, network: Any) {
+        try {
+            keepAsking(link, network)
+        } catch (e: CancellationException) {
+            log("cancelled")
+            throw e
+        }
+    }
+
+    private suspend fun keepAsking(link: PcLink, network: Any) {
         var wait = FIRST_WAIT_MS
         var failed = false
         suspend fun backOff() {
+            log("backing off $wait ms")
             delay(wait)
             wait = minOf(wait * 2, LONGEST_WAIT_MS)
         }
@@ -125,6 +141,7 @@ class PcChangeWaiter internal constructor(
             val endpoint = if (!search) {
                 saved
             } else {
+                log("searching")
                 try {
                     findEndpoint(link)
                 } catch (e: CancellationException) {
@@ -135,16 +152,23 @@ class PcChangeWaiter internal constructor(
             }
             val since = version
             val asked = now()
+            if (endpoint != null) log(if (since == null) "asking since=none" else "asking since=set")
             val answer = try {
                 endpoint?.let { client(link, it).changes(since) }
             } catch (e: IOException) {
+                log("failed ${e.javaClass.simpleName}")
                 null
             }
+            if (endpoint == null) log("no endpoint")
             failed = answer == null
             when (answer) {
                 null -> backOff()
-                ChangesAnswer.NotSupported -> unsupported.add(link.deviceToken)
+                ChangesAnswer.NotSupported -> {
+                    log("not supported")
+                    unsupported.add(link.deviceToken)
+                }
                 ChangesAnswer.Unauthorized -> {
+                    log("refused")
                     onRevoked(link.deviceToken)
                     return
                 }
@@ -152,10 +176,16 @@ class PcChangeWaiter internal constructor(
                     searchedAt = null
                     // Also the first answer of a pairing: what is already there has to be fetched.
                     val changed = since != answer.version
-                    if (changed && !onChanged()) {
-                        // Not recorded, so the PC says it again at once.
-                        backOff()
-                        continue
+                    log("answered ${if (changed) "changed" else "unchanged"} after ${now() - asked} ms")
+                    if (changed) {
+                        log("pass started")
+                        val complete = onChanged()
+                        log("pass finished complete=$complete")
+                        if (!complete) {
+                            // Not recorded, so the PC says it again at once.
+                            backOff()
+                            continue
+                        }
                     }
                     version = answer.version
                     // Nothing new, and not held: asking again at once would be a busy loop.
@@ -187,7 +217,7 @@ class PcChangeWaiter internal constructor(
         /** The one of the app. Call from the main thread. */
         fun shared(context: Context): PcChangeWaiter = shared ?: create(context.applicationContext).also { shared = it }
 
-        private fun create(app: Context): PcChangeWaiter {
+        internal fun create(app: Context): PcChangeWaiter {
             val prefs = AppPreferencesRepository(app)
             val passes = PcPassRunner.shared
             return PcChangeWaiter(
