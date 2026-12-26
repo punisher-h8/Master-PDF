@@ -179,6 +179,10 @@ fun ScanPagePreview(
         }
     }
 
+    // An old page's original bitmap is not kept once the page (image or crop) changes.
+    val staleOriginal = shownOriginal
+    if (staleOriginal != null && !originalKey.samePage(staleOriginal.first)) shownOriginal = null
+
     LaunchedEffect(originalKey, compareOriginal) {
         if (!compareOriginal || shownOriginal?.first == originalKey) return@LaunchedEffect
         val bitmap = renderPreview(context, originalItem)

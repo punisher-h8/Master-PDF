@@ -17,18 +17,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -51,38 +55,53 @@ internal fun ScannedPageItem.forCompare(held: Boolean): ScannedPageItem =
     if (held) asOriginalForCompare() else this
 
 /**
- * Hold-to-compare button: held = [onHoldChange] true, released or cancelled = false. It consumes
- * its own pointer events so the scrolling parent never takes the gesture, and it releases when it
- * leaves composition. TalkBack gets a custom action that toggles the state.
+ * Hold-to-compare button. The state lives with the caller ([held], scoped to the page there), so a
+ * page change or delete resets the highlight and the TalkBack toggle with it. A hold calls
+ * [onHoldChange] true, a release or cancel false. It consumes its own pointer events so the
+ * scrolling parent never takes the gesture, and it releases when it leaves composition or the
+ * screen stops. TalkBack gets a button role, a state description, a click and a custom action that toggle.
  */
 @Composable
-fun CompareHoldButton(onHoldChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun CompareHoldButton(held: Boolean, onHoldChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val strings = LocalAppStrings.current
     val latest by rememberUpdatedState(onHoldChange)
-    var pressed by remember { mutableStateOf(false) }
-    var toggled by remember { mutableStateOf(false) }
+    val latestHeld by rememberUpdatedState(held)
 
     DisposableEffect(Unit) {
         onDispose { latest(false) }
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) latest(false)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val description = strings.scanCompareHold
     val toggleLabel = strings.scanCompareToggleAction
+    val stateText = if (held) strings.scanCompareStateOriginal else strings.scanCompareStateProcessed
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(48.dp)
             .clip(CircleShape)
             .background(
-                if (pressed || toggled) MaterialTheme.colorScheme.primaryContainer
+                if (held) MaterialTheme.colorScheme.primaryContainer
                 else androidx.compose.ui.graphics.Color.Transparent
             )
             .semantics {
+                role = Role.Button
                 contentDescription = description
+                stateDescription = stateText
+                onClick(label = toggleLabel) {
+                    latest(!latestHeld)
+                    true
+                }
                 customActions = listOf(
                     CustomAccessibilityAction(toggleLabel) {
-                        toggled = !toggled
-                        latest(toggled)
+                        latest(!latestHeld)
                         true
                     }
                 )
@@ -91,8 +110,6 @@ fun CompareHoldButton(onHoldChange: (Boolean) -> Unit, modifier: Modifier = Modi
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
-                    pressed = true
-                    toggled = false
                     latest(true)
                     try {
                         do {
@@ -100,7 +117,6 @@ fun CompareHoldButton(onHoldChange: (Boolean) -> Unit, modifier: Modifier = Modi
                             event.changes.forEach { it.consume() }
                         } while (event.changes.any { it.pressed })
                     } finally {
-                        pressed = false
                         latest(false)
                     }
                 }
@@ -109,7 +125,7 @@ fun CompareHoldButton(onHoldChange: (Boolean) -> Unit, modifier: Modifier = Modi
         Icon(
             imageVector = Icons.Default.Compare,
             contentDescription = null,
-            tint = if (pressed || toggled) MaterialTheme.colorScheme.onPrimaryContainer
+            tint = if (held) MaterialTheme.colorScheme.onPrimaryContainer
             else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }

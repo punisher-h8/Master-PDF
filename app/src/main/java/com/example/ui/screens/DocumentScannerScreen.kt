@@ -335,7 +335,7 @@ fun DocumentScannerScreen(
                     // Hold state is transient: scoped to the page, never saved across recreation.
                     var compareHeld by remember(activePage.id) { mutableStateOf(false) }
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("scanner_page_card"),
                         shape = RoundedCornerShape(24.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -364,7 +364,7 @@ fun DocumentScannerScreen(
                                     )
                                 }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     IconButton(
                                         onClick = {
                                             scannedPages = scannedPages.mapIndexed { idx, item ->
@@ -389,6 +389,7 @@ fun DocumentScannerScreen(
                                         Icon(Icons.Default.Crop, contentDescription = strings.scanCropBtn())
                                     }
                                     CompareHoldButton(
+                                        held = compareHeld,
                                         onHoldChange = { compareHeld = it },
                                         modifier = Modifier.testTag("scanner_compare_button")
                                     )

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -102,6 +104,7 @@ private enum class CameraCapturePreset(
     PHOTO(ScanFilterMode.ORIGINAL, Icons.Default.PhotoCamera)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickCameraScreen(
     isBusy: Boolean,
@@ -323,20 +326,20 @@ fun QuickCameraScreen(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("camera_page_card")
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.align(Alignment.CenterVertically)
                             ) {
                                 Text(
                                     text = "${strings.onPageLabel} ${safeIndex + 1} / ${capturedPages.size}",
@@ -345,7 +348,7 @@ fun QuickCameraScreen(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 IconButton(
                                     onClick = {
                                         playToggle()
@@ -372,6 +375,7 @@ fun QuickCameraScreen(
                                     Icon(Icons.Default.Crop, contentDescription = strings.scanCropBtn())
                                 }
                                 CompareHoldButton(
+                                    held = compareHeld,
                                     onHoldChange = { compareHeld = it },
                                     modifier = Modifier.testTag("camera_compare_button")
                                 )

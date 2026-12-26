@@ -11,8 +11,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -101,7 +103,7 @@ class ScanCompareTest {
         compose.setContent {
             CompositionLocalProvider(LocalAppStrings provides ArabicStrings) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopStart) {
-                    CompareHoldButton(onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
+                    CompareHoldButton(held = held, onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
                     if (held) CompareOriginalBadge()
                 }
             }
@@ -120,10 +122,11 @@ class ScanCompareTest {
     fun theButtonIsDisplayed_andAtLeast48dp_withTheDescription() {
         compose.setContent {
             CompositionLocalProvider(LocalAppStrings provides EnglishStrings) {
-                CompareHoldButton(onHoldChange = {}, modifier = Modifier.testTag("cmp"))
+                CompareHoldButton(held = false, onHoldChange = {}, modifier = Modifier.testTag("cmp"))
             }
         }
         compose.onNodeWithTag("cmp").assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            .assertContentDescriptionEquals("Hold to show the original")
         assertEquals("Hold to show the original", EnglishStrings.scanCompareHold)
         assertEquals("اضغط مطولًا لعرض الأصلي", ArabicStrings.scanCompareHold)
     }
@@ -134,7 +137,7 @@ class ScanCompareTest {
         var show by mutableStateOf(true)
         compose.setContent {
             CompositionLocalProvider(LocalAppStrings provides ArabicStrings) {
-                if (show) CompareHoldButton(onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
+                if (show) CompareHoldButton(held = held, onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
             }
         }
         compose.onNodeWithTag("cmp").performTouchInput { down(center) }
@@ -155,7 +158,7 @@ class ScanCompareTest {
             CompositionLocalProvider(LocalAppStrings provides ArabicStrings) {
                 var held by androidx.compose.runtime.remember(pageId) { mutableStateOf(false) }
                 heldByPage[pageId] = held
-                CompareHoldButton(onHoldChange = { held = it; heldByPage[pageId] = it }, modifier = Modifier.testTag("cmp"))
+                CompareHoldButton(held = held, onHoldChange = { held = it; heldByPage[pageId] = it }, modifier = Modifier.testTag("cmp"))
             }
         }
         compose.onNodeWithTag("cmp").performTouchInput { down(center) }
@@ -177,7 +180,7 @@ class ScanCompareTest {
         var held by mutableStateOf(false)
         compose.setContent {
             CompositionLocalProvider(LocalAppStrings provides EnglishStrings) {
-                CompareHoldButton(onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
+                CompareHoldButton(held = held, onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
             }
         }
         val node = compose.onNodeWithTag("cmp")
@@ -188,5 +191,73 @@ class ScanCompareTest {
         compose.waitForIdle()
         assertFalse(held)
     }
-}
 
+    @Test
+    fun toggledOn_thenPageChange_isNotToggled_andOneActivationTurnsItOn() {
+        var pageId by mutableStateOf("a")
+        var heldNow = false
+        compose.setContent {
+            CompositionLocalProvider(LocalAppStrings provides EnglishStrings) {
+                var held by androidx.compose.runtime.remember(pageId) { mutableStateOf(false) }
+                heldNow = held
+                CompareHoldButton(held = held, onHoldChange = { held = it; heldNow = it }, modifier = Modifier.testTag("cmp"))
+            }
+        }
+        val node = compose.onNodeWithTag("cmp")
+        compose.runOnUiThread { node.fetchSemanticsNode().config[SemanticsActions.CustomActions].first().action() }
+        compose.waitForIdle()
+        assertTrue(heldNow)
+        pageId = "b"
+        compose.waitForIdle()
+        assertFalse(heldNow)
+        compose.onNodeWithTag("cmp").assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "Showing the processed page"))
+        compose.runOnUiThread { node.fetchSemanticsNode().config[SemanticsActions.CustomActions].first().action() }
+        compose.waitForIdle()
+        assertTrue(heldNow)
+        compose.onNodeWithTag("cmp").assert(androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "Showing the original"))
+    }
+
+    @Test
+    fun theButtonIsAButton_andClickToggles() {
+        var held by mutableStateOf(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppStrings provides ArabicStrings) {
+                CompareHoldButton(held = held, onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
+            }
+        }
+        compose.onNodeWithTag("cmp").assert(
+            androidx.compose.ui.test.SemanticsMatcher.expectValue(
+                androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button
+            )
+        )
+        compose.runOnUiThread {
+            compose.onNodeWithTag("cmp").fetchSemanticsNode().config[SemanticsActions.OnClick].action?.invoke()
+        }
+        compose.waitForIdle()
+        assertTrue(held)
+    }
+
+    @Test
+    fun theActivityStopping_whileHeld_releases() {
+        var held by mutableStateOf(false)
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        }
+        owner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalAppStrings provides ArabicStrings,
+                androidx.compose.ui.platform.LocalLifecycleOwner provides owner
+            ) {
+                CompareHoldButton(held = held, onHoldChange = { held = it }, modifier = Modifier.testTag("cmp"))
+            }
+        }
+        compose.onNodeWithTag("cmp").performTouchInput { down(center) }
+        compose.waitForIdle()
+        assertTrue(held)
+        compose.runOnUiThread { owner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+        compose.waitForIdle()
+        assertFalse(held)
+    }
+}
