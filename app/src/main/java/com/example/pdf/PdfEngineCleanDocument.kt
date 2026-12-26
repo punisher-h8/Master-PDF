@@ -37,7 +37,7 @@ private const val CLEAN_STRIP_ROWS = 32
 
 /**
  * Returns a NEW bitmap (never [source]) with the Clean look. [keepColor] true = "Clean" (colour
- * boosted 1.3x around the luminance), false = "Clean Gray". [source] is only read, never
+ * gently boosted 1.08x around the luminance), false = "Clean Gray". [source] is only read, never
  * modified or recycled.
  */
 internal fun PdfEngine.applyCleanDocument(source: Bitmap, keepColor: Boolean): Bitmap {
