@@ -8,11 +8,13 @@ import kotlin.math.sqrt
 /*
  * Text-aware sharpening (the user's "text clarity" slider; runs after the filter).
  *
- * Luminance L = 0.299 R + 0.587 G + 0.114 B. Lb is L blurred by two 3x3 boxes (two 5x5 boxes when
- * the longest side is above 2500 px). The detail d = L - Lb is added back only where an edge is:
- * the mask is smoothstep(6, 24) of the Sobel gradient of Lb (per-pixel slope, Sobel / 8), widened
- * by a 3x3 max and smoothed by a 3x3 box. L2 = L + amount * mask * d is clamped to the 3x3
- * neighbourhood [min, max] of the ORIGINAL luminance, so there is no overshoot and no halo; the
+ * Luminance L = 0.299 R + 0.587 G + 0.114 B. Lb is L blurred by two boxes of half-width
+ * round(s) (1..3), where s = longestSide / 1600 clamped to 0.6..3, so the preview (~1000-1400 px)
+ * and the export (up to ~4000 px) give the same look; the clamp neighbourhood has the same radius
+ * and the gradient thresholds below are divided by s. The detail d = L - Lb is added back only where an edge is:
+ * the mask is smoothstep(6/s, 24/s) of the Sobel gradient of Lb (per-pixel slope, Sobel / 8), widened
+ * by a 3x3 max and smoothed by a 3x3 box. L2 = L + amount * mask * d is clamped to the
+ * neighbourhood [min, max] of the ORIGINAL luminance (plus the capped overshoot below, no halos); the
  * same (rounded) offset is added to R, G and B, so the chroma is unchanged. A small capped
  * overshoot scaled by the slider is allowed beyond that range (k = min(8, 5 % of the range) * p),
  * so a crisp 1-2 px text edge still gains contrast; where the mask is 0 nothing changes.
@@ -22,10 +24,18 @@ import kotlin.math.sqrt
  */
 
 private const val SHARPEN_AMOUNT_AT_100 = 1.6f
-private const val SHARPEN_GRADIENT_LOW = 6f
+private const val SHARPEN_GRADIENT_LOW = 6f // per pixel at 1600 px, divided by the page scale
 private const val SHARPEN_GRADIENT_HIGH = 24f
-private const val SHARPEN_LARGE_SIDE_PX = 2500
+private const val SHARPEN_REFERENCE_SIDE_PX = 1600f
 private const val SHARPEN_BAND_ROWS = 64
+
+/** Page scale: 1 at a 1600 px long side, clamped to 0.6..3, so preview and export look alike. */
+internal fun sharpenScale(longestSide: Int): Float =
+    (longestSide / SHARPEN_REFERENCE_SIDE_PX).coerceIn(0.6f, 3f)
+
+/** Half-radius of each of the two blur boxes and of the clamp neighbourhood: round(scale) in 1..3. */
+internal fun sharpenHalfRadius(longestSide: Int): Int =
+    Math.round(sharpenScale(longestSide)).coerceIn(1, 3)
 
 /**
  * Sharpens [bitmap] in place and returns it (the same object). 0 returns it untouched. A bitmap
@@ -48,8 +58,12 @@ private fun sharpenBitmapInPlace(bmp: Bitmap, fraction: Float, requestedBand: In
     val w = bmp.width
     val h = bmp.height
     if (w <= 0 || h <= 0) return
-    val half = if (max(w, h) > SHARPEN_LARGE_SIDE_PX) 2 else 1 // box half-width, applied twice
-    val halo = 2 * half + 3 // blur 2*half, Sobel 1, max 1, box 1 (the final clamp needs 1 of them)
+    val longest = max(w, h)
+    val scale = sharpenScale(longest)
+    val half = sharpenHalfRadius(longest) // box half-width (applied twice) and clamp radius
+    val lowT = SHARPEN_GRADIENT_LOW / scale
+    val highT = SHARPEN_GRADIENT_HIGH / scale
+    val halo = 3 * half + 3 // blur 2*half, Sobel 1, max 1, box 1, clamp radius half
     val band = max(requestedBand, halo)
 
     val maxRows = min(h, band) + 2 * halo
@@ -89,7 +103,7 @@ private fun sharpenBitmapInPlace(bmp: Bitmap, fraction: Float, requestedBand: In
         boxBlur(lum, c, tmp, w, rows, half)
         boxBlur(c, d, tmp, w, rows, half) // d = Lb
         for (i in 0 until rows * w) detail[i] = lum[i] - d[i]
-        sobelMask(d, c, w, rows) // c = mask 0..1
+        sobelMask(d, c, w, rows, lowT, highT) // c = mask 0..1
         maxFilter3(c, d, tmp, w, rows) // d = widened mask
         boxBlur(d, c, tmp, w, rows, 1) // c = final mask
 
@@ -107,9 +121,9 @@ private fun sharpenBitmapInPlace(bmp: Bitmap, fraction: Float, requestedBand: In
                 }
                 var lo = Float.MAX_VALUE
                 var hi = -Float.MAX_VALUE
-                for (dy in -1..1) {
+                for (dy in -half..half) {
                     val rb = (jc + dy) * w
-                    for (dx in -1..1) {
+                    for (dx in -half..half) {
                         val v = lum[rb + (x + dx).coerceIn(0, w - 1)]
                         if (v < lo) lo = v
                         if (v > hi) hi = v
@@ -175,8 +189,8 @@ private fun maxFilter3(src: FloatArray, dst: FloatArray, tmp: FloatArray, w: Int
     }
 }
 
-/** dst = smoothstep(6, 24, per-pixel Sobel gradient magnitude of src). */
-private fun sobelMask(src: FloatArray, dst: FloatArray, w: Int, rows: Int) {
+/** dst = smoothstep(lowT, highT, per-pixel Sobel gradient magnitude of src). */
+private fun sobelMask(src: FloatArray, dst: FloatArray, w: Int, rows: Int, lowT: Float, highT: Float) {
     for (j in 0 until rows) {
         val a = max(j - 1, 0) * w
         val b = j * w
@@ -187,7 +201,7 @@ private fun sobelMask(src: FloatArray, dst: FloatArray, w: Int, rows: Int) {
             val gx = (src[a + xr] - src[a + xl]) + 2f * (src[b + xr] - src[b + xl]) + (src[c + xr] - src[c + xl])
             val gy = (src[c + xl] - src[a + xl]) + 2f * (src[c + x] - src[a + x]) + (src[c + xr] - src[a + xr])
             val g = sqrt(gx * gx + gy * gy) * 0.125f
-            val t = ((g - SHARPEN_GRADIENT_LOW) / (SHARPEN_GRADIENT_HIGH - SHARPEN_GRADIENT_LOW)).coerceIn(0f, 1f)
+            val t = ((g - lowT) / (highT - lowT)).coerceIn(0f, 1f)
             dst[b + x] = t * t * (3f - 2f * t)
         }
     }

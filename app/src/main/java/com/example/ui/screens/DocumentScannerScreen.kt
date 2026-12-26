@@ -528,7 +528,7 @@ fun DocumentScannerScreen(
                                 .testTag("scan_intensity_slider")
                         )
 
-                        val sharpenEnabled = scanSharpenEnabled(activePage.filterMode)
+                        val sharpenEnabled = scanSharpenEnabled(activePage.filterMode, activePage.filterIntensityPercent)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -542,7 +542,8 @@ fun DocumentScannerScreen(
                             Text(
                                 text = "${activePage.sharpenPercent}%",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (sharpenEnabled) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                             )
                         }
                         Slider(

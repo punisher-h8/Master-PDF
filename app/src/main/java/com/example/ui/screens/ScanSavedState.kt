@@ -47,7 +47,7 @@ internal val ScannedPagesSaver = Saver<List<ScannedPageItem>, ArrayList<ArrayLis
                 id = f[0] as String,
                 uri = (f[1] as String).toUri(),
                 rotationDegrees = f[2] as Int,
-                filterMode = ScanFilterMode.valueOf(f[3] as String),
+                filterMode = ScanFilterMode.values().firstOrNull { it.name == f[3] as String } ?: ScanFilterMode.CLEAN,
                 filterIntensityPercent = f[4] as Int,
                 sharpenPercent = f[5] as Int,
                 crop = (f[6] as FloatArray?)?.let {
