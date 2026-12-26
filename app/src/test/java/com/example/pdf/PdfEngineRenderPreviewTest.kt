@@ -145,6 +145,8 @@ class PdfEngineRenderPreviewTest {
             item(uri, ScanFilterMode.CLEAN_GRAY).copy(crop = quad),
             item(uri, ScanFilterMode.CLEAN, rotation = 90),
             item(uri, ScanFilterMode.NATURAL, sharpen = 30),
+            item(uri, ScanFilterMode.NATURAL, sharpen = 60),
+            item(uri, ScanFilterMode.CLEAN, sharpen = 60),
             item(uri, ScanFilterMode.NATURAL, rotation = 90, intensity = 60).copy(crop = quad)
         )
         for ((n, case) in cases.withIndex()) {

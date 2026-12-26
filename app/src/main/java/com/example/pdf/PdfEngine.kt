@@ -876,69 +876,15 @@ object PdfEngine {
     }
 
     /**
-     * Unsharp-mask text sharpening: estimates each pixel's local blurred luminance from a
-     * grayscale-only integral table (same [buildIntegralTable]/[windowMean] technique as the
-     * other per-pixel filters), then pushes each pixel's own R/G/B channels away from that local
-     * average by `amount * (ownLuma - blurredLuma)` -- the classic unsharp-mask delta. A hard edge
-     * (one side much darker than the other) has a blurred luminance partway between the two
-     * sides, so the delta has opposite sign on each side of the edge: the dark side gets pushed
-     * darker, the light side gets pushed lighter, boosting local contrast right at the edge while
-     * a flat region (where `ownLuma == blurredLuma` everywhere) gets a zero delta and stays flat.
-     *
-     * [sharpenPercent] is clamped defensively to 0..100 -- the UI's slider already clamps, but a
-     * future caller could pass an out-of-range value. At `sharpenPercent == 0`, [source] is
-     * returned directly, not a freshly-built copy -- an exact no-op, required by the regression
-     * bar (today's default `sharpenPercent = 0` must produce pixel-identical output to pre-change
-     * code, not an approximately-equal result).
-     *
-     * The ARGB [pixels] array is mutated in place once the independent grayscale [gray] array and
-     * its [integral] table are built: [windowMean] only ever reads that separate table, never
-     * [pixels] itself, so overwriting a slot of [pixels] right after computing its delta cannot
-     * disturb any other pixel's calculation (same safety argument as the other per-pixel filters
-     * above).
+     * Text-aware sharpening of a COPY of [source] (see [applySmartSharpen] for the algorithm);
+     * the caller's bitmap is never written. At `sharpenPercent == 0`, [source] itself is returned
+     * (an exact no-op). [processScannedBitmap] does not use this copy: it sharpens its own
+     * result in place with [applySmartSharpen].
      */
-    internal fun applySharpen(
-        source: Bitmap,
-        sharpenPercent: Int,
-        maxAmount: Float = DEFAULT_SHARPEN_MAX_AMOUNT
-    ): Bitmap {
-        val clamped = sharpenPercent.coerceIn(0, 100)
-        if (clamped == 0) return source
-
-        val width = source.width
-        val height = source.height
-        val pixels = IntArray(width * height)
-        source.getPixels(pixels, 0, width, 0, 0, width, height)
-
-        val gray = IntArray(width * height)
-        for (i in pixels.indices) {
-            val p = pixels[i]
-            gray[i] = (Color.red(p) + Color.green(p) + Color.blue(p)) / 3
-        }
-
-        val integral = buildIntegralTable(gray, width, height)
-        val amount = (clamped / 100f) * maxAmount
-
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-                val index = y * width + x
-                val blurredLuma = windowMean(integral, width, height, x, y, SHARPEN_RADIUS_PX)
-                val delta = amount * (gray[index] - blurredLuma)
-                val p = pixels[index]
-                val newR = (Color.red(p) + delta).roundToInt().coerceIn(0, 255)
-                val newG = (Color.green(p) + delta).roundToInt().coerceIn(0, 255)
-                val newB = (Color.blue(p) + delta).roundToInt().coerceIn(0, 255)
-                pixels[index] = Color.argb(Color.alpha(p), newR, newG, newB)
-            }
-        }
-
-        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        result.setPixels(pixels, 0, width, 0, 0, width, height)
-        return result
+    internal fun applySharpen(source: Bitmap, sharpenPercent: Int): Bitmap {
+        if (sharpenPercent.coerceIn(0, 100) == 0) return source
+        return applySmartSharpen(source.copy(Bitmap.Config.ARGB_8888, true), sharpenPercent)
     }
-
-    private const val DEFAULT_SHARPEN_MAX_AMOUNT = 1.2f
-    private const val SHARPEN_RADIUS_PX = 2
 
     /**
      * The one page pipeline of the export and the preview: [crop] first, then the rotation, then
@@ -1058,11 +1004,11 @@ object PdfEngine {
         if ((rotated !== source || recycleSourceWhenReplaced) && rotated !== output) rotated.recycle()
         // Sharpening is the final export step, applied on top of whichever filter/intensity
         // result the pipeline produced above -- including ScanFilterMode.ORIGINAL, which skips
-        // the color-filter step entirely but must still be sharpenable. applySharpen returns the
-        // same object at sharpenPercent == 0 (its own no-op fast path), so the `!==` guard here
-        // avoids a double-recycle of `output` in that case.
+        // the color-filter step entirely but must still be sharpenable. `output` is always a
+        // bitmap of this function (never the caller's source), so it is sharpened in place: no
+        // extra full-size bitmap. At sharpenPercent == 0 it comes back untouched.
         val preSharpen = output
-        val sharpened = applySharpen(preSharpen, sharpenPercent)
+        val sharpened = applySmartSharpen(preSharpen, sharpenPercent)
         if (preSharpen !== sharpened) preSharpen.recycle()
         return sharpened
     }
