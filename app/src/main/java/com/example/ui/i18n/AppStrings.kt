@@ -595,6 +595,11 @@ sealed interface AppStrings {
         EnglishStrings -> "Text sharpness"
     }
 
+    fun scanSharpenDisabledHint(): String = when (this) {
+        ArabicStrings -> "لا يؤثر في الأبيض والأسود"
+        EnglishStrings -> "Has no effect in Black and White"
+    }
+
     fun scanCropBtn(): String = when (this) {
         ArabicStrings -> "قص"
         EnglishStrings -> "Crop"

@@ -528,6 +528,7 @@ fun DocumentScannerScreen(
                                 .testTag("scan_intensity_slider")
                         )
 
+                        val sharpenEnabled = scanSharpenEnabled(activePage.filterMode)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -535,7 +536,8 @@ fun DocumentScannerScreen(
                             Text(
                                 text = strings.scanSharpenLabel(),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (sharpenEnabled) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                             )
                             Text(
                                 text = "${activePage.sharpenPercent}%",
@@ -553,10 +555,18 @@ fun DocumentScannerScreen(
                                 }
                             },
                             valueRange = 0f..100f,
+                            enabled = sharpenEnabled,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("scan_sharpen_slider")
                         )
+                        if (!sharpenEnabled) {
+                            Text(
+                                text = strings.scanSharpenDisabledHint(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 

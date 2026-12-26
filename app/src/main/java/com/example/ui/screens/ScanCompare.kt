@@ -148,3 +148,7 @@ fun CompareOriginalBadge(modifier: Modifier = Modifier) {
         )
     }
 }
+
+/** The text-sharpness slider does nothing on a pure black-and-white page, so it is disabled there. */
+internal fun scanSharpenEnabled(filterMode: com.example.data.ScanFilterMode): Boolean =
+    filterMode != com.example.data.ScanFilterMode.BLACK_WHITE

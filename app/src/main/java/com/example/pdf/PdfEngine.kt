@@ -878,7 +878,7 @@ object PdfEngine {
     /**
      * Text-aware sharpening of a COPY of [source] (see [applySmartSharpen] for the algorithm);
      * the caller's bitmap is never written. At `sharpenPercent == 0`, [source] itself is returned
-     * (an exact no-op). [processScannedBitmap] does not use this copy: it sharpens its own
+     * (an exact no-op). Kept for tests only: [processScannedBitmap] does not use this copy, it sharpens its own
      * result in place with [applySmartSharpen].
      */
     internal fun applySharpen(source: Bitmap, sharpenPercent: Int): Bitmap {

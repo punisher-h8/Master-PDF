@@ -13,7 +13,9 @@ import kotlin.math.sqrt
  * the mask is smoothstep(6, 24) of the Sobel gradient of Lb (per-pixel slope, Sobel / 8), widened
  * by a 3x3 max and smoothed by a 3x3 box. L2 = L + amount * mask * d is clamped to the 3x3
  * neighbourhood [min, max] of the ORIGINAL luminance, so there is no overshoot and no halo; the
- * same (rounded) offset is added to R, G and B, so the chroma is unchanged.
+ * same (rounded) offset is added to R, G and B, so the chroma is unchanged. A small capped
+ * overshoot scaled by the slider is allowed beyond that range (k = min(8, 5 % of the range) * p),
+ * so a crisp 1-2 px text edge still gains contrast; where the mask is 0 nothing changes.
  *
  * It works in horizontal bands in place: the original rows needed above the band (the "tail")
  * are saved before the band is overwritten, so no full-size float array and no extra bitmap.
@@ -37,11 +39,12 @@ internal fun PdfEngine.applySmartSharpenBanded(bitmap: Bitmap, sharpenPercent: I
     val percent = sharpenPercent.coerceIn(0, 100)
     if (percent == 0) return bitmap
     val target = if (bitmap.isMutable) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, true)
-    sharpenBitmapInPlace(target, percent / 100f * SHARPEN_AMOUNT_AT_100, bandRows)
+    sharpenBitmapInPlace(target, percent / 100f, bandRows)
     return target
 }
 
-private fun sharpenBitmapInPlace(bmp: Bitmap, amount: Float, requestedBand: Int) {
+private fun sharpenBitmapInPlace(bmp: Bitmap, fraction: Float, requestedBand: Int) {
+    val amount = fraction * SHARPEN_AMOUNT_AT_100
     val w = bmp.width
     val h = bmp.height
     if (w <= 0 || h <= 0) return
@@ -93,6 +96,7 @@ private fun sharpenBitmapInPlace(bmp: Bitmap, amount: Float, requestedBand: Int)
         for (y in y0 until y1) {
             val jc = y - y0 + halo
             val base = jc * w
+            var rowChanged = false
             for (x in 0 until w) {
                 val i = base + x
                 val p = buf[i]
@@ -112,22 +116,28 @@ private fun sharpenBitmapInPlace(bmp: Bitmap, amount: Float, requestedBand: Int)
                     }
                 }
                 val l = lum[i]
-                val l2 = (l + amount * m * detail[i]).coerceIn(lo, hi)
+                val k = sharpenOvershoot(lo, hi, fraction)
+                val l2 = (l + amount * m * detail[i]).coerceIn(lo - k, hi + k)
                 val delta = Math.floor((l2 - l + 0.5f).toDouble()).toInt()
                 if (delta == 0) {
                     out[x] = p
                 } else {
+                    rowChanged = true
                     val r = (((p shr 16) and 255) + delta).coerceIn(0, 255)
                     val g = (((p shr 8) and 255) + delta).coerceIn(0, 255)
                     val b = ((p and 255) + delta).coerceIn(0, 255)
                     out[x] = (p and (255 shl 24)) or (r shl 16) or (g shl 8) or b
                 }
             }
-            bmp.setPixels(out, 0, w, 0, y, w, 1)
+            if (rowChanged) bmp.setPixels(out, 0, w, 0, y, w, 1)
         }
         y0 = y1
     }
 }
+
+/** Capped overshoot allowed beyond the neighbourhood range [lo, hi]. */
+internal fun sharpenOvershoot(lo: Float, hi: Float, fraction: Float): Float =
+    min(8f, 0.05f * (hi - lo)) * fraction
 
 /** Separable box blur of half-width [half]; indices clamp at the edges of the buffer. */
 private fun boxBlur(src: FloatArray, dst: FloatArray, tmp: FloatArray, w: Int, rows: Int, half: Int) {

@@ -31,6 +31,7 @@ class AppStringsScanFilterTest {
         for (strings in listOf(ArabicStrings, EnglishStrings)) {
             assertTrue(strings.scanIntensityLabel().isNotBlank())
             assertTrue(strings.scanSharpenLabel().isNotBlank())
+            assertTrue(strings.scanSharpenDisabledHint().isNotBlank())
         }
     }
 
