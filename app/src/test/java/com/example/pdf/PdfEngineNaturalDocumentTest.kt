@@ -55,10 +55,10 @@ class PdfEngineNaturalDocumentTest {
         val left = out.getPixel(10, 300)
         // The brief asked for x=390, but the last ~40 px of a 400 px page sit in the border band where
         // Clean's paper estimate (closing window clipped at the edge, blur clamped) is biased towards the
-        // brighter side of the steep gradient: lum 218 there, 236 everywhere else. Clean hides it by
+        // brighter side of the steep gradient (about 22 levels darker there than at x=10, bounded below). Clean hides it by
         // saturating to white. x=340 is the same light level (0.585) away from that band.
         val right = out.getPixel(340, 300)
-        assertTrue("border band ${lum(out.getPixel(390, 300))}", lum(out.getPixel(390, 300)) >= 210)
+        assertTrue("border band ${lum(out.getPixel(390, 300))} vs ${lum(left)}", lum(out.getPixel(390, 300)) >= lum(left) - 25)
         for (p in listOf(left, right)) {
             assertTrue("paper lum ${lum(p)}", lum(p) in 222.0..245.0)
             assertTrue("R>=G>=B ${Integer.toHexString(p)}", Color.red(p) >= Color.green(p) && Color.green(p) >= Color.blue(p))
@@ -78,6 +78,24 @@ class PdfEngineNaturalDocumentTest {
         val cleanDiff = Color.blue(cleanStamp) - Color.red(cleanStamp)
         assertTrue("stamp $natDiff clean $cleanDiff", natDiff <= cleanDiff)
         assertTrue("stamp $natDiff input $inDiff", natDiff >= 0.6 * inDiff)
+    }
+
+    @Test
+    fun `an evenly lit cream page has no darker or lighter rim`() {
+        val w = 400
+        val h = 500
+        val src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.rgb(240, 230, 205))
+        for (y in 100..103) for (x in 150..250) src.setPixel(x, y, Color.rgb(30, 30, 30))
+        val out = PdfEngine.applyNaturalDocument(src)
+        val centre = lum(out.getPixel(200, 300))
+        val rim = listOf(
+            0 to 0, w - 1 to 0, 0 to h - 1, w - 1 to h - 1,
+            200 to 0, 200 to h - 1, 0 to 300, w - 1 to 300, 5 to 250, 394 to 250
+        )
+        for ((x, y) in rim) {
+            assertTrue("rim ($x,$y) ${lum(out.getPixel(x, y))} centre $centre", Math.abs(lum(out.getPixel(x, y)) - centre) <= 3)
+        }
     }
 
     @Test

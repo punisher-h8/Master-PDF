@@ -47,7 +47,7 @@ internal fun PdfEngine.applyCleanDocument(source: Bitmap, keepColor: Boolean): B
 }
 
 /**
- * Pipeline entry for CLEAN / CLEAN_GRAY: filter and intensity blend (sharpening stays in the
+ * Pipeline entry for CLEAN / CLEAN_GRAY (NATURAL has its own processNaturalStage with the same bitmap rules): filter and intensity blend (sharpening stays in the
  * caller). [rotated] is the page after rotation (it may be [source] itself); [source] is the
  * caller's bitmap, which is only read, never written or recycled. A rotated page is first
  * copied through a canvas into a fresh ARGB_8888 bitmap (a guaranteed readable, mutable base)

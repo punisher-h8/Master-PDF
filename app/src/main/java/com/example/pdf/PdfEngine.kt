@@ -915,21 +915,20 @@ object PdfEngine {
         }
         // The warped copy is ours; without a rotation it lives on as `rotated` (freed below).
         if (cropped !== rotated && (cropped !== source || recycleSourceWhenReplaced)) cropped.recycle()
-        val isClean = filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY ||
+        val usesInPlaceStage = filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY ||
             filterMode == ScanFilterMode.NATURAL
-        // The clean filters (and Natural) need no drawn copy: they read `rotated` and write one
+        // CLEAN, CLEAN_GRAY and NATURAL need no drawn copy: they read `rotated` and write one
         // result (see processCleanStage for the bitmap count) and apply the intensity blend themselves.
-        var output = if (filterMode == ScanFilterMode.NATURAL) {
-            processNaturalStage(cropped, rotated, filterIntensityPercent)
-        } else if (isClean) {
-            processCleanStage(cropped, rotated, filterMode == ScanFilterMode.CLEAN, filterIntensityPercent)
-        } else {
-            Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
+        var output = when (filterMode) {
+            ScanFilterMode.NATURAL -> processNaturalStage(cropped, rotated, filterIntensityPercent)
+            ScanFilterMode.CLEAN, ScanFilterMode.CLEAN_GRAY ->
+                processCleanStage(cropped, rotated, filterMode == ScanFilterMode.CLEAN, filterIntensityPercent)
+            else -> Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
         }
         val canvas = Canvas(output)
-        if (!isClean) canvas.drawColor(Color.WHITE)
+        if (!usesInPlaceStage) canvas.drawColor(Color.WHITE)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
-            // SHADOW_REMOVAL, AUTO_ENHANCE, CLEAN and CLEAN_GRAY, like BLACK_WHITE, run their own real per-pixel
+            // SHADOW_REMOVAL, AUTO_ENHANCE, CLEAN, CLEAN_GRAY and NATURAL, like BLACK_WHITE, run their own real per-pixel
             // algorithm below instead of using the ColorMatrix tint as their actual visual
             // effect -- the tint is only a cheap approximation used for the live Compose
             // preview. Applying it here too would double up on top of the real algorithm, so
@@ -944,15 +943,15 @@ object PdfEngine {
                 colorFilter = ColorMatrixColorFilter(scanFilterColorMatrix(filterMode))
             }
         }
-        if (!isClean) canvas.drawBitmap(rotated, 0f, 0f, paint)
+        if (!usesInPlaceStage) canvas.drawBitmap(rotated, 0f, 0f, paint)
         // At 100 % the blend never reads the original, so the rotated copy (or the unrotated
         // source, when the caller allows it) is freed now: one full-size bitmap less during
         // the filter. Below 100 % it must stay for blendTowardOriginal.
-        if (!isClean && filterIntensityPercent >= 100 && (rotated !== source || recycleSourceWhenReplaced)) {
+        if (!usesInPlaceStage && filterIntensityPercent >= 100 && (rotated !== source || recycleSourceWhenReplaced)) {
             rotated.recycle()
         }
-        if (isClean) {
-            // Already done above (filter + intensity blend in place).
+        if (usesInPlaceStage) {
+            // Already done above (CLEAN, CLEAN_GRAY or NATURAL: filter + intensity blend in place).
         } else if (filterMode == ScanFilterMode.BLACK_WHITE) {
             // Extract pixels and recycle `output` *before* the threshold helper allocates its
             // own result bitmap, so the pre-threshold and post-threshold bitmaps (each a full
@@ -989,7 +988,7 @@ object PdfEngine {
             if (preAutoEnhance !== output) preAutoEnhance.recycle()
         }
         val preBlend = output
-        if (!isClean) {
+        if (!usesInPlaceStage) {
             output = blendTowardOriginal(rotated, output, filterIntensityPercent)
             if (preBlend !== output) preBlend.recycle()
         }
