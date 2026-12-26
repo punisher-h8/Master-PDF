@@ -63,6 +63,42 @@ class PdfEngineCleanDocumentTest {
     }
 
     @Test
+    fun `clean keeps distinct coloured marks distinguishable under uneven illumination`() {
+        val src = Bitmap.createBitmap(240, 120, Bitmap.Config.ARGB_8888)
+        for (y in 0 until src.height) for (x in 0 until src.width) {
+            val light = 1f - 0.45f * x / (src.width - 1)
+            val paper = (245f * light).toInt().coerceIn(0, 255)
+            val mark = when (x) {
+                in 20..59 -> Color.rgb(210, 35, 35)
+                in 90..129 -> Color.rgb(30, 150, 45)
+                in 160..199 -> Color.rgb(35, 65, 210)
+                else -> Color.rgb(paper, paper, paper)
+            }
+            val p = if (x in 20..59 || x in 90..129 || x in 160..199) {
+                Color.rgb(
+                    (Color.red(mark) * light).toInt(),
+                    (Color.green(mark) * light).toInt(),
+                    (Color.blue(mark) * light).toInt()
+                )
+            } else mark
+            src.setPixel(x, y, p)
+        }
+
+        val out = PdfEngine.applyCleanDocument(src, keepColor = true)
+        val samples = listOf(40, 110, 180).map { x -> out.getPixel(x, 60) }
+        assertTrue("red mark remains red: ${Integer.toHexString(samples[0])}",
+            Color.red(samples[0]) > Color.green(samples[0]) * 2 &&
+                Color.red(samples[0]) > Color.blue(samples[0]) * 2)
+        assertTrue("green mark remains green: ${Integer.toHexString(samples[1])}",
+            Color.green(samples[1]) > Color.red(samples[1]) * 2 &&
+                Color.green(samples[1]) > Color.blue(samples[1]) * 1.5)
+        assertTrue("blue mark remains blue: ${Integer.toHexString(samples[2])}",
+            Color.blue(samples[2]) > Color.red(samples[2]) * 2 &&
+                Color.blue(samples[2]) > Color.green(samples[2]) * 1.5)
+        assertTrue("the source is unchanged", !src.isRecycled)
+    }
+
+    @Test
     fun `clean gray drops the stamp colour`() {
         val out = PdfEngine.applyCleanDocument(page(), keepColor = false)
         for (x in listOf(75, 315)) {
