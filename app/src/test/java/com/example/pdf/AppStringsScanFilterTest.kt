@@ -60,4 +60,17 @@ class AppStringsScanFilterTest {
         assertEquals("Natural", EnglishStrings.scanFilterLabel(ScanFilterMode.NATURAL))
         assertEquals("طبيعي", ArabicStrings.scanFilterLabel(ScanFilterMode.NATURAL))
     }
+
+    @Test
+    fun `the compare strings are non-blank and exact in both languages`() {
+        for (strings in listOf(ArabicStrings, EnglishStrings)) {
+            assertTrue(strings.scanCompareHold.isNotBlank())
+            assertTrue(strings.scanCompareToggleAction.isNotBlank())
+            assertTrue(strings.scanCompareOriginal.isNotBlank())
+        }
+        assertEquals("Hold to show the original", EnglishStrings.scanCompareHold)
+        assertEquals("Original", EnglishStrings.scanCompareOriginal)
+        assertEquals("اضغط مطولًا لعرض الأصلي", ArabicStrings.scanCompareHold)
+        assertEquals("الأصلي", ArabicStrings.scanCompareOriginal)
+    }
 }

@@ -142,23 +142,33 @@ private suspend fun renderPreview(context: Context, item: ScannedPageItem): Bitm
  * and white) are fixed in pixels, so on this 1400 px preview they look slightly different from
  * the export size. This is to be checked on the phone.
  *
- * Memory: only the latest processed bitmap (longest side 1400) is kept, as an [ImageBitmap] in
- * state. A replaced bitmap is not recycled, because the render thread may still be drawing it;
+ * Memory: only the latest processed bitmap (longest side 1400) and, after a compare hold, the
+ * latest original one are kept, as [ImageBitmap]s in state. A replaced bitmap is not recycled, because the render thread may still be drawing it;
  * it is dropped and the GC frees it.
  */
 @Composable
 fun ScanPagePreview(
     item: ScannedPageItem,
     modifier: Modifier = Modifier,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    compareOriginal: Boolean = false
 ) {
     val context = LocalContext.current
     val key = item.previewKey()
+    val originalItem = item.asOriginalForCompare()
+    val originalKey = originalItem.previewKey()
     var shown by remember { mutableStateOf<Pair<PreviewKey, ImageBitmap>?>(null) }
+    // Held compare: its own slot, so the processed bitmap is never shown as "Original" and is
+    // still there (no re-render) the moment the button is released.
+    var shownOriginal by remember { mutableStateOf<Pair<PreviewKey, ImageBitmap>?>(null) }
 
     var failed by remember { mutableStateOf<PreviewKey?>(null) }
+    var failedOriginal by remember { mutableStateOf<PreviewKey?>(null) }
 
-    LaunchedEffect(key) {
+    LaunchedEffect(key, compareOriginal) {
+        // Holding pauses the processed render; releasing restarts it, and it ends at once when
+        // the bitmap for this very look is already shown.
+        if (compareOriginal || shown?.first == key) return@LaunchedEffect
         if (shouldDebouncePreview(shown?.first, key)) delay(PREVIEW_DEBOUNCE_MS)
         val bitmap = renderPreview(context, item)
         failed = if (bitmap == null) key else null
@@ -169,8 +179,23 @@ fun ScanPagePreview(
         }
     }
 
-    val current = shown
-    val content = previewContent(current?.first, key, failed)
+    LaunchedEffect(originalKey, compareOriginal) {
+        if (!compareOriginal || shownOriginal?.first == originalKey) return@LaunchedEffect
+        val bitmap = renderPreview(context, originalItem)
+        failedOriginal = if (bitmap == null) originalKey else null
+        if (bitmap != null) {
+            shownOriginal = originalKey to bitmap.asImageBitmap()
+        } else if (!keepShownAfterFailure(shownOriginal?.first, originalKey)) {
+            shownOriginal = null
+        }
+    }
+
+    val displayItem = item.forCompare(compareOriginal)
+    val displayKey = if (compareOriginal) originalKey else key
+    val current = if (compareOriginal) shownOriginal else shown
+    val content = previewContent(
+        current?.first, displayKey, if (compareOriginal) failedOriginal else failed
+    )
     if (current != null && content == PreviewContent.PROCESSED) {
         Image(
             bitmap = current.second,
@@ -190,11 +215,11 @@ fun ScanPagePreview(
             )
         }
     } else {
-        val matrix = remember(item.filterMode, item.filterIntensityPercent) {
+        val matrix = remember(displayItem.filterMode, displayItem.filterIntensityPercent) {
             ColorMatrix(
                 PdfEngine.lerpColorMatrix(
-                    PdfEngine.scanFilterColorMatrix(item.filterMode),
-                    item.filterIntensityPercent
+                    PdfEngine.scanFilterColorMatrix(displayItem.filterMode),
+                    displayItem.filterIntensityPercent
                 ).array
             )
         }

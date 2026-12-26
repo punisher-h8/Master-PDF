@@ -219,6 +219,9 @@ sealed interface AppStrings {
     val scannerGalleryBtn: String
     val scannerFilterLabel: String
     val scannerRotate: String
+    val scanCompareHold: String
+    val scanCompareToggleAction: String
+    val scanCompareOriginal: String
     val scannerCompileBtn: String
     val scannerEmptyHint: String
     val scannerCameraDenied: String
@@ -838,6 +841,9 @@ object EnglishStrings : AppStrings {
     override val scannerGalleryBtn = "Import Photos"
     override val scannerFilterLabel = "SCAN ENHANCEMENT"
     override val scannerRotate = "Rotate 90°"
+    override val scanCompareHold = "Hold to show the original"
+    override val scanCompareToggleAction = "Show or hide the original"
+    override val scanCompareOriginal = "Original"
     override val scannerCompileBtn = "Save Scan as PDF"
     override val scannerEmptyHint = "Capture pages with your camera or import photos from gallery to scan and enhance them into a crisp PDF."
     override val scannerCameraDenied = "Camera permission is needed to capture document scans. You can still import photos from gallery."
@@ -1288,6 +1294,9 @@ object ArabicStrings : AppStrings {
     override val scannerGalleryBtn = "استيراد صور"
     override val scannerFilterLabel = "فلتر التحسين الضوئي"
     override val scannerRotate = "تدوير 90°"
+    override val scanCompareHold = "اضغط مطولًا لعرض الأصلي"
+    override val scanCompareToggleAction = "عرض الأصلي أو إخفاؤه"
+    override val scanCompareOriginal = "الأصلي"
     override val scannerCompileBtn = "حفظ المسح كـ PDF"
     override val scannerEmptyHint = "التقط صوراً بالكاميرا أو استورد صوراً من المعرض لتحويلها بذكاء إلى مستند PDF ممسوح ضوئياً."
     override val scannerCameraDenied = "نحتاج إذن الكاميرا للمسح الضوئي. يمكنك أيضاً استيراد الصور من المعرض."

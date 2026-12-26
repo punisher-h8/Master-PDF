@@ -332,6 +332,8 @@ fun DocumentScannerScreen(
             } else {
                 // Live Filtered Preview Stage
                 item {
+                    // Hold state is transient: scoped to the page, never saved across recreation.
+                    var compareHeld by remember(activePage.id) { mutableStateOf(false) }
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
@@ -386,6 +388,10 @@ fun DocumentScannerScreen(
                                     ) {
                                         Icon(Icons.Default.Crop, contentDescription = strings.scanCropBtn())
                                     }
+                                    CompareHoldButton(
+                                        onHoldChange = { compareHeld = it },
+                                        modifier = Modifier.testTag("scanner_compare_button")
+                                    )
                                     IconButton(
                                         enabled = safeActiveIndex > 0,
                                         onClick = {
@@ -445,8 +451,12 @@ fun DocumentScannerScreen(
                                 ScanPagePreview(
                                     item = activePage,
                                     contentDescription = "${strings.onPageLabel} ${safeActiveIndex + 1}",
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier.fillMaxSize(),
+                                    compareOriginal = compareHeld
                                 )
+                                if (compareHeld) {
+                                    CompareOriginalBadge(Modifier.align(Alignment.TopStart))
+                                }
                             }
                         }
                     }
