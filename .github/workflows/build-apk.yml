@@ -2,7 +2,7 @@ name: Build Master PDF APK
 
 on:
   push:
-    branches: ["main", "master"]
+    branches: ["main", "master", "feature/pro-scanner-engine"]
   workflow_dispatch:
 
 jobs:
