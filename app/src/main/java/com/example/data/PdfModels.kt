@@ -55,7 +55,8 @@ enum class ScanFilterMode(val label: String) {
     SHADOW_REMOVAL("Shadow Clean"),
     AUTO_ENHANCE("Auto Enhance"),
     CLEAN("Clean Doc"),
-    CLEAN_GRAY("Clean Gray")
+    CLEAN_GRAY("Clean Gray"),
+    NATURAL("Natural")
 }
 
 enum class ExportImageFormat(val label: String, val mimeType: String, val extension: String) {

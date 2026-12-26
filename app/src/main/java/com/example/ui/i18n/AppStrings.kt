@@ -564,6 +564,7 @@ sealed interface AppStrings {
             ScanFilterMode.AUTO_ENHANCE -> "تحسين تلقائي"
             ScanFilterMode.CLEAN -> "نظيف"
             ScanFilterMode.CLEAN_GRAY -> "نظيف رمادي"
+            ScanFilterMode.NATURAL -> "طبيعي"
         }
         EnglishStrings -> when (mode) {
             ScanFilterMode.MAGIC_SCAN -> mode.label
@@ -575,6 +576,7 @@ sealed interface AppStrings {
             ScanFilterMode.AUTO_ENHANCE -> mode.label
             ScanFilterMode.CLEAN -> "Clean"
             ScanFilterMode.CLEAN_GRAY -> mode.label
+            ScanFilterMode.NATURAL -> mode.label
         }
     }
 

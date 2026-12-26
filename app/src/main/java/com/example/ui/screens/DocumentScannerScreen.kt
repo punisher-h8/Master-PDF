@@ -89,7 +89,7 @@ import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.rememberDocumentScanLauncher
 
 // The Clean filters come first in the chip row, as the recommended choice.
-private val SCAN_FILTER_CHIPS: List<ScanFilterMode> = listOf(ScanFilterMode.CLEAN, ScanFilterMode.CLEAN_GRAY)
+private val SCAN_FILTER_CHIPS: List<ScanFilterMode> = listOf(ScanFilterMode.CLEAN, ScanFilterMode.NATURAL, ScanFilterMode.CLEAN_GRAY)
     .let { first -> first + (ScanFilterMode.entries - first.toSet()) }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

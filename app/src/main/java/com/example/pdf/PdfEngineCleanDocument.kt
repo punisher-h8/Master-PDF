@@ -21,16 +21,16 @@ private const val CLEAN_COLOR_BOOST = 1.3f
 private const val CLEAN_GRID_LONG_SIDE = 80
 private const val CLEAN_MAX_FILTER_RADIUS = 5
 private const val CLEAN_BLUR_RADIUS = 5f
-private const val CLEAN_UNSHARP_RADIUS = 1.2f
-private const val CLEAN_UNSHARP_PERCENT = 120
+internal const val CLEAN_UNSHARP_RADIUS = 1.2f
+internal const val CLEAN_UNSHARP_PERCENT = 120
 private const val CLEAN_UNSHARP_THRESHOLD = 2
 
 // Guards for pages that are not a white sheet.
-private const val CLEAN_ESTIMATE_FLOOR = 40f
-private const val CLEAN_DARK_RAMP_START = 75f
-private const val CLEAN_DARK_RAMP_END = 105f
-private const val CLEAN_DARK_FLOOR = 90f
-private const val CLEAN_DARK_PAGE_BLEND = 0.5f
+internal const val CLEAN_ESTIMATE_FLOOR = 40f
+internal const val CLEAN_DARK_RAMP_START = 75f
+internal const val CLEAN_DARK_RAMP_END = 105f
+internal const val CLEAN_DARK_FLOOR = 90f
+internal const val CLEAN_DARK_PAGE_BLEND = 0.5f
 
 private const val CLEAN_GAMMA_LUT_SIZE = 1024
 private const val CLEAN_STRIP_ROWS = 32
@@ -64,6 +64,20 @@ internal fun PdfEngine.processCleanStage(
     rotated: Bitmap,
     keepColor: Boolean,
     intensityPercent: Int
+): Bitmap = processInPlaceFilterStage(source, rotated, intensityPercent) { from, to ->
+    cleanDocumentInto(from, to, keepColor)
+}
+
+/**
+ * The shared body of [processCleanStage] (and of the Natural filter's stage): [worker] reads its
+ * first bitmap and writes its second, which may be the same bitmap (in place). See
+ * [processCleanStage] for the bitmap accounting.
+ */
+internal fun PdfEngine.processInPlaceFilterStage(
+    source: Bitmap,
+    rotated: Bitmap,
+    intensityPercent: Int,
+    worker: (from: Bitmap, to: Bitmap) -> Unit
 ): Bitmap {
     val intensity = intensityPercent.coerceIn(0, 100)
     val base: Bitmap = if (rotated === source) {
@@ -83,11 +97,11 @@ internal fun PdfEngine.processCleanStage(
         return if (own) base else source.copy(Bitmap.Config.ARGB_8888, true)
     }
     if (intensity == 100 && own) {
-        cleanDocumentInto(base, base, keepColor)
+        worker(base, base)
         return base
     }
     val dest = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
-    cleanDocumentInto(base, dest, keepColor)
+    worker(base, dest)
     if (intensity < 100) cleanBlendInPlace(base, dest, intensity)
     if (own) base.recycle()
     return dest
@@ -146,33 +160,17 @@ internal fun cleanDocumentInto(source: Bitmap, dest: Bitmap, keepColor: Boolean)
         (it.toFloat() / CLEAN_GAMMA_LUT_SIZE).pow(CLEAN_GAMMA)
     }
 
-    val gw = grid.width
-    val gh = grid.height
-    val x0 = IntArray(w)
-    val x1 = IntArray(w)
-    val xf = FloatArray(w)
-    for (x in 0 until w) {
-        val fx = ((x + 0.5f) * gw / w - 0.5f).coerceIn(0f, (gw - 1).toFloat())
-        val i = fx.toInt()
-        x0[x] = i
-        x1[x] = min(i + 1, gw - 1)
-        xf[x] = fx - i
-    }
+    val columns = CleanColumnMap(w, grid.width)
+    val x0 = columns.x0
+    val x1 = columns.x1
+    val xf = columns.xf
 
     val row = IntArray(w)
-    val vert = Array(3) { FloatArray(gw) }
+    val vert = Array(3) { FloatArray(grid.width) }
     val range = CLEAN_WHITE_POINT - CLEAN_BLACK_POINT
     for (y in 0 until h) {
         source.getPixels(row, 0, w, 0, y, w, 1)
-        val fy = ((y + 0.5f) * gh / h - 0.5f).coerceIn(0f, (gh - 1).toFloat())
-        val ya = fy.toInt()
-        val yb = min(ya + 1, gh - 1)
-        val yf = fy - ya
-        for (c in 0 until 3) {
-            val g = grid.channels[c]
-            val v = vert[c]
-            for (i in 0 until gw) v[i] = g[ya * gw + i] * (1f - yf) + g[yb * gw + i] * yf
-        }
+        cleanInterpolateRow(grid, y, h, vert)
         val v0 = vert[0]
         val v1 = vert[1]
         val v2 = vert[2]
@@ -210,18 +208,50 @@ internal fun cleanDocumentInto(source: Bitmap, dest: Bitmap, keepColor: Boolean)
     cleanUnsharpInPlace(dest)
 }
 
+/** For each image column: the two grid columns to interpolate between and the weight of the second. */
+internal class CleanColumnMap(w: Int, gw: Int) {
+    val x0 = IntArray(w)
+    val x1 = IntArray(w)
+    val xf = FloatArray(w)
+
+    init {
+        for (x in 0 until w) {
+            val fx = ((x + 0.5f) * gw / w - 0.5f).coerceIn(0f, (gw - 1).toFloat())
+            val i = fx.toInt()
+            x0[x] = i
+            x1[x] = min(i + 1, gw - 1)
+            xf[x] = fx - i
+        }
+    }
+}
+
+/** Fills [vert] (3 channels x grid width) with the grid interpolated vertically at image row [y] of [h]. */
+internal fun cleanInterpolateRow(grid: CleanGrid, y: Int, h: Int, vert: Array<FloatArray>) {
+    val gw = grid.width
+    val gh = grid.height
+    val fy = ((y + 0.5f) * gh / h - 0.5f).coerceIn(0f, (gh - 1).toFloat())
+    val ya = fy.toInt()
+    val yb = min(ya + 1, gh - 1)
+    val yf = fy - ya
+    for (c in 0 until 3) {
+        val g = grid.channels[c]
+        val v = vert[c]
+        for (i in 0 until gw) v[i] = g[ya * gw + i] * (1f - yf) + g[yb * gw + i] * yf
+    }
+}
+
 private fun cleanLevel(v: Float, range: Float, lut: FloatArray): Float {
     val t = ((v - CLEAN_BLACK_POINT) / range).coerceIn(0f, 1f)
     return lut[(t * CLEAN_GAMMA_LUT_SIZE).roundToInt()]
 }
 
-private class CleanGrid(val width: Int, val height: Int, val channels: Array<FloatArray>)
+internal class CleanGrid(val width: Int, val height: Int, val channels: Array<FloatArray>)
 
 /**
  * Paper-light estimate on an 80-cells-on-the-long-side grid: block-average shrink, per-channel grey closing's
  * dilation (max filter, radius 5), then a Gaussian blur of radius 5.
  */
-private fun cleanPaperGrid(source: Bitmap): CleanGrid {
+internal fun cleanPaperGrid(source: Bitmap): CleanGrid {
     val w = source.width
     val h = source.height
     // The grid is a fixed number of cells on the page's long side (80), so the closing window
@@ -279,7 +309,7 @@ private fun cleanRankFilter(src: FloatArray, w: Int, h: Int, radius: Int, takeMa
     return out
 }
 
-private fun cleanGaussianKernel(sigma: Float): FloatArray {
+internal fun cleanGaussianKernel(sigma: Float): FloatArray {
     val r = (sigma * 3f).toInt().coerceAtLeast(1)
     val k = FloatArray(2 * r + 1) { exp(-((it - r) * (it - r)) / (2f * sigma * sigma)) }
     val total = k.sum()
@@ -318,13 +348,14 @@ private fun cleanBlur(src: FloatArray, w: Int, h: Int, kernel: FloatArray): Floa
     return out
 }
 
-private fun cleanPercentile95(grid: CleanGrid): Float {
-    val n = grid.width * grid.height
-    val lum = FloatArray(n) {
-        grid.channels[0][it] * 0.299f + grid.channels[1][it] * 0.587f + grid.channels[2][it] * 0.114f
-    }
+internal fun cleanGridLuminance(grid: CleanGrid): FloatArray = FloatArray(grid.width * grid.height) {
+    grid.channels[0][it] * 0.299f + grid.channels[1][it] * 0.587f + grid.channels[2][it] * 0.114f
+}
+
+internal fun cleanPercentile95(grid: CleanGrid): Float {
+    val lum = cleanGridLuminance(grid)
     lum.sort()
-    return lum[min(n - 1, (n * 0.95f).toInt())]
+    return lum[min(lum.size - 1, (lum.size * 0.95f).toInt())]
 }
 
 /**
@@ -332,12 +363,12 @@ private fun cleanPercentile95(grid: CleanGrid): Float {
  * a time, so no second full-size copy is needed. The rows above the current band were already
  * overwritten, so their original values are kept in [tail].
  */
-private fun cleanUnsharpInPlace(bmp: Bitmap) {
+internal fun cleanUnsharpInPlace(bmp: Bitmap, percent: Int = CLEAN_UNSHARP_PERCENT) {
     val w = bmp.width
     val h = bmp.height
     val kernel = cleanGaussianKernel(CLEAN_UNSHARP_RADIUS)
     val r = kernel.size / 2
-    val amount = CLEAN_UNSHARP_PERCENT / 100f
+    val amount = percent / 100f
     val band = CLEAN_STRIP_ROWS
     val buf = IntArray((band + 2 * r) * w)
     val horiz = FloatArray((band + 2 * r) * w * 3)

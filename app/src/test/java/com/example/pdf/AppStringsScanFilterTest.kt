@@ -48,4 +48,16 @@ class AppStringsScanFilterTest {
         assertEquals("نظيف", ArabicStrings.scanFilterLabel(ScanFilterMode.CLEAN))
         assertEquals("نظيف رمادي", ArabicStrings.scanFilterLabel(ScanFilterMode.CLEAN_GRAY))
     }
+
+    @Test
+    fun `the natural filter label is non-blank and distinct from the clean ones in both languages`() {
+        for (strings in listOf(ArabicStrings, EnglishStrings)) {
+            val natural = strings.scanFilterLabel(ScanFilterMode.NATURAL)
+            assertTrue(natural.isNotBlank())
+            assertNotEquals(natural, strings.scanFilterLabel(ScanFilterMode.CLEAN))
+            assertNotEquals(natural, strings.scanFilterLabel(ScanFilterMode.CLEAN_GRAY))
+        }
+        assertEquals("Natural", EnglishStrings.scanFilterLabel(ScanFilterMode.NATURAL))
+        assertEquals("طبيعي", ArabicStrings.scanFilterLabel(ScanFilterMode.NATURAL))
+    }
 }

@@ -143,7 +143,9 @@ class PdfEngineRenderPreviewTest {
             item(uri, ScanFilterMode.BLACK_WHITE),
             item(uri, ScanFilterMode.CLEAN, rotation = 90).copy(crop = quad),
             item(uri, ScanFilterMode.CLEAN_GRAY).copy(crop = quad),
-            item(uri, ScanFilterMode.CLEAN, rotation = 90)
+            item(uri, ScanFilterMode.CLEAN, rotation = 90),
+            item(uri, ScanFilterMode.NATURAL, sharpen = 30),
+            item(uri, ScanFilterMode.NATURAL, rotation = 90, intensity = 60).copy(crop = quad)
         )
         for ((n, case) in cases.withIndex()) {
             var exported: Bitmap? = null
@@ -202,6 +204,20 @@ class PdfEngineRenderPreviewTest {
         val before = IntArray(src.width * src.height).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }
         for (intensity in listOf(100, 50, 0)) {
             val out = PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.CLEAN, intensity, 0)
+            assertEquals(src.height, out.width)
+            assertTrue(!src.isRecycled)
+            val after = IntArray(before.size).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }
+            assertTrue("source changed at intensity $intensity", before.contentEquals(after))
+            out.recycle()
+        }
+    }
+
+    @Test
+    fun `the natural filter on a rotated page never writes into the callers source`() {
+        val src = page()
+        val before = IntArray(src.width * src.height).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }
+        for (intensity in listOf(100, 50, 0)) {
+            val out = PdfEngine.processScannedBitmap(src, 90, ScanFilterMode.NATURAL, intensity, 0)
             assertEquals(src.height, out.width)
             assertTrue(!src.isRecycled)
             val after = IntArray(before.size).also { src.getPixels(it, 0, src.width, 0, 0, src.width, src.height) }

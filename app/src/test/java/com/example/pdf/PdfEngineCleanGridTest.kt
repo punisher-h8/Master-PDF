@@ -95,7 +95,8 @@ class PdfEngineCleanGridTest {
     fun `the source is freed after a rotation only when the caller allows it`() {
         for (mode in com.example.data.ScanFilterMode.entries) for (pct in listOf(50, 100)) {
             // Robolectric's rotated bitmaps cannot be read, which the old filters' blend needs.
-            val clean = mode == com.example.data.ScanFilterMode.CLEAN || mode == com.example.data.ScanFilterMode.CLEAN_GRAY
+            val clean = mode == com.example.data.ScanFilterMode.CLEAN || mode == com.example.data.ScanFilterMode.CLEAN_GRAY ||
+                mode == com.example.data.ScanFilterMode.NATURAL
             if (pct < 100 && !clean) continue
             val keep = Bitmap.createBitmap(40, 60, Bitmap.Config.ARGB_8888).also { it.eraseColor(Color.GRAY) }
             val out = PdfEngine.processScannedBitmap(keep, 90, mode, pct, 0)

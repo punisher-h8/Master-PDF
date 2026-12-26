@@ -523,6 +523,9 @@ object PdfEngine {
             ScanFilterMode.CLEAN -> contrastLift(1.5f, 30f)
             ScanFilterMode.CLEAN_GRAY -> ColorMatrix().apply { setSaturation(0f) }
                 .also { it.postConcat(contrastLift(1.5f, 20f)) }
+            // NATURAL: thumbnails and the quick placeholder only (the real algorithm is
+            // applyNaturalDocument): a mild contrast lift like MAGIC_SCAN, no saturation change.
+            ScanFilterMode.NATURAL -> contrastLift(1.2f, 14f)
             ScanFilterMode.AUTO_ENHANCE -> {
                 // Stronger contrast boost around mid-grey to approximate auto black/white points
                 val contrast = 1.6f
@@ -966,10 +969,13 @@ object PdfEngine {
         }
         // The warped copy is ours; without a rotation it lives on as `rotated` (freed below).
         if (cropped !== rotated && (cropped !== source || recycleSourceWhenReplaced)) cropped.recycle()
-        val isClean = filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY
-        // The clean filters need no drawn copy: they read `rotated` and write one result (see
-        // processCleanStage for the bitmap count) and apply the intensity blend themselves.
-        var output = if (isClean) {
+        val isClean = filterMode == ScanFilterMode.CLEAN || filterMode == ScanFilterMode.CLEAN_GRAY ||
+            filterMode == ScanFilterMode.NATURAL
+        // The clean filters (and Natural) need no drawn copy: they read `rotated` and write one
+        // result (see processCleanStage for the bitmap count) and apply the intensity blend themselves.
+        var output = if (filterMode == ScanFilterMode.NATURAL) {
+            processNaturalStage(cropped, rotated, filterIntensityPercent)
+        } else if (isClean) {
             processCleanStage(cropped, rotated, filterMode == ScanFilterMode.CLEAN, filterIntensityPercent)
         } else {
             Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
@@ -986,7 +992,8 @@ object PdfEngine {
                 filterMode != ScanFilterMode.SHADOW_REMOVAL &&
                 filterMode != ScanFilterMode.AUTO_ENHANCE &&
                 filterMode != ScanFilterMode.CLEAN &&
-                filterMode != ScanFilterMode.CLEAN_GRAY
+                filterMode != ScanFilterMode.CLEAN_GRAY &&
+                filterMode != ScanFilterMode.NATURAL
             ) {
                 colorFilter = ColorMatrixColorFilter(scanFilterColorMatrix(filterMode))
             }

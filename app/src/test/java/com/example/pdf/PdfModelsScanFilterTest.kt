@@ -27,10 +27,12 @@ class PdfModelsScanFilterTest {
     }
 
     @Test
-    fun `clean modes are the last two entries and the default page filter`() {
+    fun `natural is the last entry, after the clean modes, and clean is the default page filter`() {
         val all = ScanFilterMode.entries
-        assertEquals(ScanFilterMode.CLEAN, all[all.size - 2])
-        assertEquals(ScanFilterMode.CLEAN_GRAY, all[all.size - 1])
+        assertEquals(ScanFilterMode.CLEAN, all[all.size - 3])
+        assertEquals(ScanFilterMode.CLEAN_GRAY, all[all.size - 2])
+        assertEquals(ScanFilterMode.NATURAL, all[all.size - 1])
+        assertEquals("Natural", ScanFilterMode.NATURAL.label)
         val item = ScannedPageItem(id = "1", uri = Uri.parse("content://test/1"))
         assertEquals(ScanFilterMode.CLEAN, item.filterMode)
     }
