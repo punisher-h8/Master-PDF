@@ -14,10 +14,10 @@ import kotlin.math.roundToInt
 // no full-size memory beyond the destination bitmap is used: the paper estimate lives on a
 // 80-cell grid (on the long side), the pass works on one row and the sharpening on a few rows at a time.
 
-private const val CLEAN_BLACK_POINT = 0.34f
-private const val CLEAN_WHITE_POINT = 0.92f
-private const val CLEAN_GAMMA = 1.12f
-private const val CLEAN_COLOR_BOOST = 1.3f
+private const val CLEAN_BLACK_POINT = 0.22f
+private const val CLEAN_WHITE_POINT = 0.98f
+private const val CLEAN_GAMMA = 0.96f
+private const val CLEAN_COLOR_BOOST = 1.08f
 private const val CLEAN_GRID_LONG_SIDE = 80
 private const val CLEAN_MAX_FILTER_RADIUS = 5
 private const val CLEAN_BLUR_RADIUS = 5f
