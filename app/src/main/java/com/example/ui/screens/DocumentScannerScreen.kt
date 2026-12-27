@@ -52,7 +52,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -70,17 +69,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import coil.compose.AsyncImage
 import com.example.data.PageSizePreset
 import com.example.data.ScanFilterMode
 import com.example.data.ScanOutputFormat
@@ -120,6 +114,7 @@ fun DocumentScannerScreen(
     var cameraDeniedBanner by remember { mutableStateOf(false) }
     // The page whose crop dialog is open. A single new photo opens it by itself.
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showGrid by rememberSaveable { mutableStateOf(false) }
 
     val importer = rememberPhotoImporter(autoCrop = true) { uris, crops ->
         val added = PdfEngine.mapScanPagesToItems(uris, defaultFilter, defaultIntensity, defaultSharpen)
@@ -191,6 +186,15 @@ fun DocumentScannerScreen(
 
     val safeActiveIndex = activePageIndex.coerceIn(0, (scannedPages.size - 1).coerceAtLeast(0))
     val activePage = scannedPages.getOrNull(safeActiveIndex)
+    val edits = rememberPageListEdits(
+        pages = { scannedPages },
+        activeIndex = { activePageIndex },
+        snackbar = applyToAll.snackbar,
+        onChange = { pages, index ->
+            scannedPages = pages
+            activePageIndex = index
+        }
+    )
 
     Scaffold(
         topBar = {
@@ -217,7 +221,7 @@ fun DocumentScannerScreen(
                 )
             )
         },
-        snackbarHost = { SnackbarHost(applyToAll.snackbar) },
+        snackbarHost = { if (!showGrid) SnackbarHost(applyToAll.snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
         modifier = modifier.fillMaxSize()
     ) { innerPadding ->
@@ -409,41 +413,20 @@ fun DocumentScannerScreen(
                                     )
                                     IconButton(
                                         enabled = safeActiveIndex > 0,
-                                        onClick = {
-                                            if (safeActiveIndex > 0) {
-                                                val list = scannedPages.toMutableList()
-                                                val item = list.removeAt(safeActiveIndex)
-                                                list.add(safeActiveIndex - 1, item)
-                                                scannedPages = list
-                                                activePageIndex = safeActiveIndex - 1
-                                            }
-                                        },
+                                        onClick = { edits.move(activePage.id, safeActiveIndex - 1) },
                                         modifier = Modifier.testTag("scanner_move_up_button")
                                     ) {
-                                        Icon(Icons.Default.ArrowUpward, contentDescription = null)
+                                        Icon(Icons.Default.ArrowUpward, contentDescription = strings.scanMoveEarlier())
                                     }
                                     IconButton(
                                         enabled = safeActiveIndex < scannedPages.lastIndex,
-                                        onClick = {
-                                            if (safeActiveIndex < scannedPages.lastIndex) {
-                                                val list = scannedPages.toMutableList()
-                                                val item = list.removeAt(safeActiveIndex)
-                                                list.add(safeActiveIndex + 1, item)
-                                                scannedPages = list
-                                                activePageIndex = safeActiveIndex + 1
-                                            }
-                                        },
+                                        onClick = { edits.move(activePage.id, safeActiveIndex + 1) },
                                         modifier = Modifier.testTag("scanner_move_down_button")
                                     ) {
-                                        Icon(Icons.Default.ArrowDownward, contentDescription = null)
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = strings.scanMoveLater())
                                     }
                                     IconButton(
-                                        onClick = {
-                                            val list = scannedPages.toMutableList()
-                                            list.removeAt(safeActiveIndex)
-                                            scannedPages = list
-                                            activePageIndex = (safeActiveIndex - 1).coerceAtLeast(0)
-                                        },
+                                        onClick = { edits.delete(setOf(activePage.id)) },
                                         modifier = Modifier.testTag("scanner_delete_page_button")
                                     ) {
                                         Icon(
@@ -593,22 +576,10 @@ fun DocumentScannerScreen(
                 // Scanned Pages Strip
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "${strings.scannerPagesCount} (${scannedPages.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        PagesTitle(strings.scannerPagesCount, scannedPages.size) { showGrid = true }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(scannedPages, key = { _, item -> item.id }) { idx, item ->
                                 val isSelected = idx == safeActiveIndex
-                                val itemMatrix = remember(item.filterMode, item.filterIntensityPercent) {
-                                    ColorMatrix(
-                                        PdfEngine.lerpColorMatrix(
-                                            PdfEngine.scanFilterColorMatrix(item.filterMode),
-                                            item.filterIntensityPercent
-                                        ).array
-                                    )
-                                }
                                 Card(
                                     shape = RoundedCornerShape(14.dp),
                                     border = BorderStroke(
@@ -621,32 +592,7 @@ fun DocumentScannerScreen(
                                         .clickable { activePageIndex = idx }
                                         .testTag("scanned_thumb_$idx")
                                 ) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        AsyncImage(
-                                            model = item.uri,
-                                            contentDescription = "${strings.onPageLabel} ${idx + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            colorFilter = ColorFilter.colorMatrix(itemMatrix),
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer { rotationZ = item.rotationDegrees.toFloat() }
-                                        )
-                                        if (item.cropNeedsReview) {
-                                            CropReviewBadge(Modifier.align(Alignment.TopEnd))
-                                        }
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
-                                            shape = RoundedCornerShape(topEnd = 8.dp),
-                                            modifier = Modifier.align(Alignment.BottomStart)
-                                        ) {
-                                            Text(
-                                                text = "${idx + 1}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
+                                    NumberedThumbnail(item, idx + 1, Modifier.fillMaxSize())
                                 }
                             }
                         }
@@ -683,6 +629,21 @@ fun DocumentScannerScreen(
                 }
             }
         }
+    }
+
+    if (showGrid) {
+        ScanPagesGrid(
+            pages = scannedPages,
+            activeId = activePage?.id,
+            onOpen = { id ->
+                activePageIndex = scannedPages.indexOfFirst { it.id == id }.coerceAtLeast(0)
+                showGrid = false
+            },
+            onMove = edits.move,
+            onDelete = edits.delete,
+            onClose = { showGrid = false },
+            snackbarHost = { SnackbarHost(applyToAll.snackbar) }
+        )
     }
 
     scannedPages.firstOrNull { it.id == cropPageId }?.let { page ->

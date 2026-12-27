@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,12 +30,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,7 +57,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -68,9 +64,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import com.example.data.CropPoint
 import com.example.data.CropQuad
 import com.example.data.ScannedPageItem
@@ -133,78 +126,66 @@ fun CropPageDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        // Not usePlatformDefaultWidth = false: Compose then sizes the content from the screen, not
-        // from the window. The system keeps a dialog's window between the system bars, so the
-        // bottom buttons ended up below its edge.
-        properties = DialogProperties(usePlatformDefaultWidth = true, decorFitsSystemWindows = false)
-    ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-        }
-        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-            Column(
+    FullScreenDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = strings.scanCropHint(),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .padding(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
-                Text(
-                    text = strings.scanCropHint(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                )
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    val loaded = image
-                    when {
-                        loaded != null -> CropArea(
-                            bitmap = loaded.bitmap,
-                            quad = quad ?: CropQuad.full(),
-                            onQuadChange = { quad = it }
+                val loaded = image
+                when {
+                    loaded != null -> CropArea(
+                        bitmap = loaded.bitmap,
+                        quad = quad ?: CropQuad.full(),
+                        onQuadChange = { quad = it }
+                    )
+                    unreadable -> Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BrokenImage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(48.dp)
                         )
-                        unreadable -> Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.BrokenImage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Text(
-                                text = strings.scanCropUnreadable(),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                        else -> CircularProgressIndicator()
+                        Text(
+                            text = strings.scanCropUnreadable(),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                     }
+                    else -> CircularProgressIndicator()
                 }
-                CropButtons(
-                    applyEnabled = image != null && quad?.isUsable() != false,
-                    editEnabled = image != null,
-                    // The whole image is the same as no crop.
-                    onApply = { onApply(quad.takeIf { it != CropQuad.full() }) },
-                    onCancel = onDismiss,
-                    onAuto = { quad = image?.suggestion },
-                    onReset = { quad = null }
-                )
             }
+            CropButtons(
+                applyEnabled = image != null && quad?.isUsable() != false,
+                editEnabled = image != null,
+                // The whole image is the same as no crop.
+                onApply = { onApply(quad.takeIf { it != CropQuad.full() }) },
+                onCancel = onDismiss,
+                onAuto = { quad = image?.suggestion },
+                onReset = { quad = null }
+            )
         }
     }
 }

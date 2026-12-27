@@ -615,6 +615,46 @@ sealed interface AppStrings {
         EnglishStrings -> "Page edges not found. Check the crop"
     }
 
+    fun scanAllPages(): String = when (this) {
+        ArabicStrings -> "كل الصفحات"
+        EnglishStrings -> "All pages"
+    }
+
+    fun scanSelectPages(): String = when (this) {
+        ArabicStrings -> "تحديد"
+        EnglishStrings -> "Select"
+    }
+
+    fun scanCloseGrid(): String = when (this) {
+        ArabicStrings -> "إغلاق"
+        EnglishStrings -> "Close"
+    }
+
+    fun scanSelectedCount(count: Int): String = when (this) {
+        ArabicStrings -> "المحدد: $count"
+        EnglishStrings -> "$count selected"
+    }
+
+    fun scanMoveEarlier(): String = when (this) {
+        ArabicStrings -> "نقل إلى موضع أسبق"
+        EnglishStrings -> "Move earlier"
+    }
+
+    fun scanMoveLater(): String = when (this) {
+        ArabicStrings -> "نقل إلى موضع لاحق"
+        EnglishStrings -> "Move later"
+    }
+
+    fun scanPagesDeleted(count: Int): String = when (this) {
+        ArabicStrings -> when {
+            count == 1 -> "تم حذف صفحة واحدة"
+            count == 2 -> "تم حذف صفحتين"
+            count in 3..10 -> "تم حذف $count صفحات"
+            else -> "تم حذف $count صفحة"
+        }
+        EnglishStrings -> if (count == 1) "1 page deleted" else "$count pages deleted"
+    }
+
     fun scanCropBtn(): String = when (this) {
         ArabicStrings -> "قص"
         EnglishStrings -> "Crop"

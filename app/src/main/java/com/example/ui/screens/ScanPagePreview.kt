@@ -41,7 +41,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Slider drags re-render at most this often (a superseded run is cancelled by the new key). */
-private const val PREVIEW_DEBOUNCE_MS = 150L
+internal const val PREVIEW_DEBOUNCE_MS = 150L
+private const val PREVIEW_MAX_SIDE = 1400
 
 /** What the processed preview was rendered from. */
 internal data class PreviewKey(
@@ -95,32 +96,37 @@ internal fun previewContent(shown: PreviewKey?, current: PreviewKey, failed: Pre
     else -> PreviewContent.PROGRESS
 }
 
-private fun ScannedPageItem.previewKey() = PreviewKey(
+internal fun ScannedPageItem.previewKey() = PreviewKey(
     uri.toString(), rotationDegrees, filterMode, filterIntensityPercent, sharpenPercent, crop
 )
 
 /** One render at a time: each one holds tens of MB (decode, scaled copy, filter temporaries). */
 @Volatile
-private var renderLock = Mutex()
+internal var previewRenderLock = Mutex()
+    private set
 
 /** Tests only: forgets a render orphaned by an earlier test so it cannot block the next one. */
 internal fun resetPreviewQueueForTests() {
-    renderLock = Mutex()
+    previewRenderLock = Mutex()
+    resetThumbnailsForTests()
 }
 
+private suspend fun renderPreview(context: Context, item: ScannedPageItem): Bitmap? =
+    renderOneAtATime(previewRenderLock, context, item, PREVIEW_MAX_SIDE)
+
 /**
- * Renders on the default dispatcher, one at a time. A superseded job that is still waiting for
+ * Renders on the default dispatcher, one at a time per [lock]. A superseded job that is still waiting for
  * its turn leaves at once (the lock is cancellable and the check follows it). Any failure,
  * including running out of memory, gives null so the placeholder stays; only the exception class name is logged.
  */
-private suspend fun renderPreview(context: Context, item: ScannedPageItem): Bitmap? =
+internal suspend fun renderOneAtATime(lock: Mutex, context: Context, item: ScannedPageItem, maxSide: Int): Bitmap? =
     withContext(Dispatchers.Default) {
         val scope = this
-        renderLock.withLock {
+        lock.withLock {
             ensureActive()
             try {
                 // Checks between decode and filter let a superseded render stop early.
-                PdfEngine.renderScanPreview(context, item, checkpoint = { scope.ensureActive() })
+                PdfEngine.renderScanPreview(context, item, maxSide, checkpoint = { scope.ensureActive() })
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {

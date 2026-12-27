@@ -41,3 +41,38 @@ fun ScannedPageItem.withImportCrop(found: ImportCrop?): ScannedPageItem =
 
 /** The user applied the crop dialog ([quad] null = the whole image): nothing left to check. */
 fun ScannedPageItem.withCrop(quad: CropQuad?): ScannedPageItem = copy(crop = quad, cropNeedsReview = false)
+
+/** The page [id] at [toIndex] (clamped); the others keep their order. */
+fun List<ScannedPageItem>.movePage(id: String, toIndex: Int): List<ScannedPageItem> {
+    val page = firstOrNull { it.id == id } ?: return this
+    val others = filter { it.id != id }
+    return others.toMutableList().apply { add(toIndex.coerceIn(0, others.size), page) }
+}
+
+fun List<ScannedPageItem>.deletePages(ids: Set<String>): List<ScannedPageItem> = filter { it.id !in ids }
+
+/** Deleted pages with the index each had, in that order. */
+data class DeletedPages(val entries: List<Pair<Int, ScannedPageItem>>)
+
+/** What [deletePages] of the same [ids] takes away. */
+fun List<ScannedPageItem>.deletedBy(ids: Set<String>): DeletedPages =
+    DeletedPages(mapIndexedNotNull { index, page -> if (page.id in ids) index to page else null })
+
+/** Every deleted page back at its old index (clamped), unless a page with its id is there. */
+fun List<ScannedPageItem>.restoreDeleted(deleted: DeletedPages): List<ScannedPageItem> {
+    val restored = toMutableList()
+    for ((index, page) in deleted.entries) {
+        if (restored.none { it.id == page.id }) restored.add(index.coerceIn(0, restored.size), page)
+    }
+    return restored
+}
+
+/**
+ * Where the open page is after a change of the list: the same page, or if it is gone the nearest
+ * page that followed it, or else the last page (0 in an empty list).
+ */
+fun activeIndexAfter(before: List<ScannedPageItem>, activeIndex: Int, after: List<ScannedPageItem>): Int {
+    val places = after.withIndex().associate { (index, page) -> page.id to index }
+    return before.drop(activeIndex.coerceAtLeast(0)).firstNotNullOfOrNull { places[it.id] }
+        ?: after.lastIndex.coerceAtLeast(0)
+}

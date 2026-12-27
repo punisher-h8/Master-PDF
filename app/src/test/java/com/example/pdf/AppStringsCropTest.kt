@@ -49,4 +49,26 @@ class AppStringsCropTest {
         assertEquals("لم نتأكد من حواف الورقة. راجع القص", ArabicStrings.scanCropReview())
         assertEquals("Page edges not found. Check the crop", EnglishStrings.scanCropReview())
     }
+
+    @Test
+    fun `the page grid strings are right in both languages`() {
+        assertEquals("كل الصفحات", ArabicStrings.scanAllPages())
+        assertEquals("All pages", EnglishStrings.scanAllPages())
+        assertEquals("تحديد", ArabicStrings.scanSelectPages())
+        assertEquals("Select", EnglishStrings.scanSelectPages())
+        assertEquals("إغلاق", ArabicStrings.scanCloseGrid())
+        assertEquals("Close", EnglishStrings.scanCloseGrid())
+        assertEquals("المحدد: 3", ArabicStrings.scanSelectedCount(3))
+        assertEquals("3 selected", EnglishStrings.scanSelectedCount(3))
+        assertEquals("نقل إلى موضع أسبق", ArabicStrings.scanMoveEarlier())
+        assertEquals("Move earlier", EnglishStrings.scanMoveEarlier())
+        assertEquals("نقل إلى موضع لاحق", ArabicStrings.scanMoveLater())
+        assertEquals("Move later", EnglishStrings.scanMoveLater())
+        assertEquals("تم حذف صفحة واحدة", ArabicStrings.scanPagesDeleted(1))
+        assertEquals("تم حذف صفحتين", ArabicStrings.scanPagesDeleted(2))
+        assertEquals("تم حذف 3 صفحات", ArabicStrings.scanPagesDeleted(3))
+        assertEquals("تم حذف 11 صفحة", ArabicStrings.scanPagesDeleted(11))
+        assertEquals("1 page deleted", EnglishStrings.scanPagesDeleted(1))
+        assertEquals("2 pages deleted", EnglishStrings.scanPagesDeleted(2))
+    }
 }

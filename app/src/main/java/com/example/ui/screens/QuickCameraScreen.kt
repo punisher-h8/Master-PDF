@@ -69,19 +69,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import coil.compose.AsyncImage
 import com.example.audio.UiSoundType
 import com.example.data.PageSizePreset
 import com.example.data.ScanFilterMode
@@ -134,6 +129,7 @@ fun QuickCameraScreen(
     var cameraDeniedBanner by remember { mutableStateOf(false) }
     // The page whose crop dialog is open. A single new photo opens it by itself.
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showGrid by rememberSaveable { mutableStateOf(false) }
 
     val importer = rememberPhotoImporter(autoCrop = selectedPreset != CameraCapturePreset.PHOTO) { uris, crops ->
         val added = PdfEngine.mapScanPagesToItems(uris, selectedPreset.defaultFilter, defaultIntensity, defaultSharpen)
@@ -206,6 +202,15 @@ fun QuickCameraScreen(
 
     val safeIndex = activeIndex.coerceIn(0, (capturedPages.size - 1).coerceAtLeast(0))
     val activePage = capturedPages.getOrNull(safeIndex)
+    val edits = rememberPageListEdits(
+        pages = { capturedPages },
+        activeIndex = { activeIndex },
+        snackbar = applyToAll.snackbar,
+        onChange = { pages, index ->
+            capturedPages = pages
+            activeIndex = index
+        }
+    )
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -387,10 +392,7 @@ fun QuickCameraScreen(
                                     IconButton(
                                         onClick = {
                                             playToggle()
-                                            val next = capturedPages.toMutableList()
-                                            next.removeAt(safeIndex)
-                                            capturedPages = next
-                                            activeIndex = (safeIndex - 1).coerceAtLeast(0)
+                                            edits.delete(setOf(activePage.id))
                                         },
                                         modifier = Modifier.testTag("camera_delete_shot_button")
                                     ) {
@@ -579,11 +581,10 @@ fun QuickCameraScreen(
                 // Thumbnail strip
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "${strings.cameraCapturedLabel} (${capturedPages.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        PagesTitle(strings.cameraCapturedLabel, capturedPages.size) {
+                            playNav()
+                            showGrid = true
+                        }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             itemsIndexed(capturedPages, key = { _, item -> item.id }) { idx, item ->
                                 val isSelected = idx == safeIndex
@@ -599,31 +600,7 @@ fun QuickCameraScreen(
                                         .clickable { activeIndex = idx }
                                         .testTag("camera_thumb_$idx")
                                 ) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        AsyncImage(
-                                            model = item.uri,
-                                            contentDescription = "${strings.onPageLabel} ${idx + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .graphicsLayer { rotationZ = item.rotationDegrees.toFloat() }
-                                        )
-                                        if (item.cropNeedsReview) {
-                                            CropReviewBadge(Modifier.align(Alignment.TopEnd))
-                                        }
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
-                                            shape = RoundedCornerShape(topEnd = 8.dp),
-                                            modifier = Modifier.align(Alignment.BottomStart)
-                                        ) {
-                                            Text(
-                                                text = "${idx + 1}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
+                                    NumberedThumbnail(item, idx + 1, Modifier.fillMaxSize())
                                 }
                             }
                         }
@@ -663,7 +640,22 @@ fun QuickCameraScreen(
                 }
             }
         }
-        SnackbarHost(applyToAll.snackbar, Modifier.align(Alignment.BottomCenter))
+        if (!showGrid) SnackbarHost(applyToAll.snackbar, Modifier.align(Alignment.BottomCenter))
+    }
+
+    if (showGrid) {
+        ScanPagesGrid(
+            pages = capturedPages,
+            activeId = activePage?.id,
+            onOpen = { id ->
+                activeIndex = capturedPages.indexOfFirst { it.id == id }.coerceAtLeast(0)
+                showGrid = false
+            },
+            onMove = edits.move,
+            onDelete = edits.delete,
+            onClose = { showGrid = false },
+            snackbarHost = { SnackbarHost(applyToAll.snackbar) }
+        )
     }
 
     capturedPages.firstOrNull { it.id == cropPageId }?.let { page ->

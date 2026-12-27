@@ -103,11 +103,7 @@ internal fun rememberApplyToAll(
 
     LaunchedEffect(pending) {
         val undo = pending ?: return@LaunchedEffect
-        val result = snackbar.showSnackbar(
-            message = strings.scanAppliedToAll(),
-            actionLabel = strings.undoAction,
-            duration = SnackbarDuration.Long
-        )
+        val result = snackbar.offerUndo(strings.scanAppliedToAll(), strings.undoAction)
         // Already the main thread in the app; for tests, see rememberPhotoImporter.
         withContext(Dispatchers.Main.immediate) {
             if (result == SnackbarResult.ActionPerformed) {
@@ -130,6 +126,92 @@ internal fun rememberApplyToAll(
         }
     }
     return ApplyToAll(snackbar, apply)
+}
+
+/** Replaces an older offer instead of waiting behind it. */
+private suspend fun SnackbarHostState.offerUndo(message: String, undo: String): SnackbarResult {
+    currentSnackbarData?.dismiss()
+    return showSnackbar(message = message, actionLabel = undo, duration = SnackbarDuration.Long)
+}
+
+/** The indexes, then the pages as [ScannedPagesSaver] saves them. */
+private val DeletedPagesSaver = Saver<DeletedPages?, ArrayList<Any>>(
+    save = { deleted ->
+        deleted?.let {
+            val pages = with(ScannedPagesSaver) { save(it.entries.map { entry -> entry.second }) }
+            arrayListOf(it.entries.map { entry -> entry.first }.toIntArray(), pages!!)
+        }
+    },
+    restore = { saved ->
+        @Suppress("UNCHECKED_CAST")
+        val pages = ScannedPagesSaver.restore(saved[1] as ArrayList<ArrayList<Any?>>)!!
+        DeletedPages((saved[0] as IntArray).toList().zip(pages))
+    }
+)
+
+/** See [rememberPageListEdits]. */
+internal class PageListEdits(val move: (id: String, toIndex: Int) -> Unit, val delete: (ids: Set<String>) -> Unit)
+
+/**
+ * Moves and deletes pages; a delete is followed by its Undo on [snackbar]. [onChange] gets the
+ * new list with the new index of the open page, which stays the same page as long as it exists.
+ */
+@Composable
+internal fun rememberPageListEdits(
+    pages: () -> List<ScannedPageItem>,
+    activeIndex: () -> Int,
+    snackbar: SnackbarHostState,
+    onChange: (pages: List<ScannedPageItem>, activeIndex: Int) -> Unit
+): PageListEdits {
+    val strings = LocalAppStrings.current
+    val currentPages by rememberUpdatedState(pages)
+    val currentIndex by rememberUpdatedState(activeIndex)
+    val setPages by rememberUpdatedState(onChange)
+    var pending by rememberSaveable(stateSaver = DeletedPagesSaver) { mutableStateOf<DeletedPages?>(null) }
+
+    val change = remember {
+        { after: List<ScannedPageItem> -> setPages(after, activeIndexAfter(currentPages(), currentIndex(), after)) }
+    }
+    LaunchedEffect(pending) {
+        val deleted = pending ?: return@LaunchedEffect
+        val result = snackbar.offerUndo(strings.scanPagesDeleted(deleted.entries.size), strings.undoAction)
+        // Already the main thread in the app; for tests, see rememberPhotoImporter.
+        withContext(Dispatchers.Main.immediate) {
+            if (result == SnackbarResult.ActionPerformed) change(currentPages().restoreDeleted(deleted))
+            pending = null
+        }
+    }
+    return remember {
+        PageListEdits(
+            move = { id, toIndex -> change(currentPages().movePage(id, toIndex)) },
+            delete = { ids ->
+                val deleted = currentPages().deletedBy(ids)
+                if (deleted.entries.isNotEmpty()) {
+                    pending = deleted
+                    change(currentPages().deletePages(ids))
+                }
+            }
+        )
+    }
+}
+
+/** The title over the strip of pages; with two pages or more also the way to all of them. */
+@Composable
+internal fun PagesTitle(title: String, pageCount: Int, onAllPages: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "$title ($pageCount)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        if (pageCount > 1) {
+            TextButton(
+                onClick = onAllPages,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("scan_all_pages")
+            ) { Text(LocalAppStrings.current.scanAllPages()) }
+        }
+    }
 }
 
 /** Shown under the look controls with two pages or more. */
