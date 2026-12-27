@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.IntentSender
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
@@ -25,11 +27,15 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppLanguage
 import com.example.data.AppearanceSettings
@@ -37,6 +43,7 @@ import com.example.data.ScannedPageItem
 import com.example.ui.i18n.EnglishStrings
 import com.example.ui.screens.DocumentScannerScreen
 import com.example.ui.screens.QuickCameraScreen
+import com.example.ui.screens.readImportBatch
 import com.example.ui.screens.rememberPhotoImporter
 import com.example.ui.screens.resetPreviewQueueForTests
 import com.example.ui.theme.MasterPdfTheme
@@ -47,6 +54,8 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanner
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -60,8 +69,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
-import java.io.File
-import java.io.FileOutputStream
 
 /** "Retake" replaces the photo of the open page, on both scanner screens. */
 @RunWith(RobolectricTestRunner::class)
@@ -97,6 +104,8 @@ class ScanRetakeTest {
     private inner class Registry : ActivityResultRegistry() {
         var cameraRequest = -1
         var scanRequest = -1
+        var cameraLaunches = 0
+        var failingLaunches = false
         private lateinit var cameraUri: Uri
 
         override fun <I, O> onLaunch(
@@ -105,15 +114,20 @@ class ScanRetakeTest {
             if (contract is ActivityResultContracts.PickMultipleVisualMedia) {
                 dispatchResult(requestCode, List(2) { photo(File(app.cacheDir, "retake_$it.png")) })
             }
+            if (failingLaunches && (contract is ActivityResultContracts.TakePicture ||
+                    contract is ActivityResultContracts.RequestPermission)
+            ) throw ActivityNotFoundException("no camera")
             if (contract is ActivityResultContracts.TakePicture) {
+                cameraLaunches++
                 cameraRequest = requestCode
                 cameraUri = input as Uri
             }
             if (contract is ActivityResultContracts.StartIntentSenderForResult) scanRequest = requestCode
         }
 
-        fun answerCamera(taken: Boolean) {
-            if (taken) photo(File(cameraUri.path!!))
+        fun answerCamera(taken: Boolean, readable: Boolean = true) {
+            if (taken && readable) photo(File(cameraUri.path!!))
+            if (taken && !readable) File(cameraUri.path!!).apply { parentFile?.mkdirs() }.writeBytes(ByteArray(0))
             val request = cameraRequest
             cameraRequest = -1
             compose.runOnUiThread { dispatchResult(request, taken) }
@@ -135,6 +149,16 @@ class ScanRetakeTest {
     }
 
     private val registry = Registry()
+
+    private val lifecycle = object : LifecycleOwner {
+        val events = LifecycleRegistry.createUnsafe(this)
+        override val lifecycle: Lifecycle get() = events
+    }
+
+    private fun send(event: Lifecycle.Event) {
+        compose.runOnUiThread { lifecycle.events.handleLifecycleEvent(event) }
+        compose.waitForIdle()
+    }
 
     private class Screen(
         val prefix: String, val gallery: String, val add: String, val card: String,
@@ -190,9 +214,13 @@ class ScanRetakeTest {
         val owner = object : ActivityResultRegistryOwner {
             override val activityResultRegistry = registry
         }
+        compose.runOnUiThread { lifecycle.events.handleLifecycleEvent(Lifecycle.Event.ON_RESUME) }
         tester.setContent {
             MasterPdfTheme(settings = AppearanceSettings(language = AppLanguage.EN)) {
-                CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { screen.content() }
+                CompositionLocalProvider(
+                    LocalActivityResultRegistryOwner provides owner,
+                    LocalLifecycleOwner provides lifecycle
+                ) { screen.content() }
             }
         }
         compose.onNodeWithTag(screen.gallery).performClick()
@@ -334,6 +362,141 @@ class ScanRetakeTest {
     @Test
     fun camera_cancelledScanRetake_changesNothing_andTheNextScanAdds() = checkScannerCancelThenAdd(camera)
 
+    // ---- edge cases ----
+
+    private fun cancelCrop() {
+        waitFor { count("crop_cancel") == 1 }
+        compose.onNodeWithTag("crop_cancel").performClick()
+        compose.waitForIdle()
+    }
+
+    private fun checkQuickSecondTap(screen: Screen) {
+        val before = twoPages(screen)
+        retake(screen)
+        val asked = ShadowRetakeScanner.asked.size
+        click(screen.add) // before the camera covers the screen
+        click("${screen.prefix}_retake_button")
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+        assertEquals("no second scan", asked, ShadowRetakeScanner.asked.size)
+        assertEquals("one camera", 1, registry.cameraLaunches)
+        registry.answerCamera(true)
+        cancelCrop()
+        val after = savedPages(screen)
+        assertEquals(2, after.size)
+        assertReplaced(before[0], after[0])
+    }
+
+    @Test
+    fun scanner_tapsWhileTheCameraIsOpening_areIgnored() = checkQuickSecondTap(scanner)
+
+    @Test
+    fun camera_tapsWhileTheCameraIsOpening_areIgnored() = checkQuickSecondTap(camera)
+
+    private fun checkNextCaptureWorks() {
+        add(scanner)
+        registry.answerCamera(true)
+        cancelCrop()
+        assertEquals(3, savedPages(scanner).size)
+    }
+
+    @Test
+    fun aCameraThatCannotBeLaunched_saysSo_andLeavesNothingPending() {
+        val before = twoPages(scanner)
+        registry.failingLaunches = true
+        click("scanner_retake_button")
+        waitFor { shows(EnglishStrings.scanCaptureFailed()) }
+        assertEquals(before, savedPages(scanner))
+        registry.failingLaunches = false
+        checkNextCaptureWorks()
+    }
+
+    @Test
+    fun aPermissionRequestThatCannotBeLaunched_doesNotCrash() {
+        val before = twoPages(scanner)
+        shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+        registry.failingLaunches = true
+        click("scanner_retake_button")
+        waitFor { shows(EnglishStrings.scanCaptureFailed()) }
+        assertEquals(before, savedPages(scanner))
+    }
+
+    @Test
+    fun recreatedWithoutEverGettingAResult_theButtonsStillWork() {
+        twoPages(scanner)
+        retake(scanner)
+        tester.emulateSavedInstanceStateRestore()
+        registry.cameraRequest = -1
+        checkNextCaptureWorks()
+    }
+
+    @Test
+    fun backOnTheScreenWithoutAResult_theButtonsStillWork() {
+        twoPages(scanner)
+        retake(scanner)
+        send(Lifecycle.Event.ON_PAUSE)
+        send(Lifecycle.Event.ON_RESUME)
+        registry.cameraRequest = -1
+        checkNextCaptureWorks()
+    }
+
+    private fun checkUnreadablePhoto(screen: Screen) {
+        val before = twoPages(screen)
+        retake(screen)
+        registry.answerCamera(true, readable = false)
+        waitFor { shows(EnglishStrings.scanCaptureFailed()) }
+        assertEquals(0, count("crop_cancel"))
+        assertEquals(before, savedPages(screen))
+    }
+
+    @Test
+    fun scanner_anUnreadableRetake_keepsTheOldPage() = checkUnreadablePhoto(scanner)
+
+    @Test
+    fun camera_anUnreadableRetake_keepsTheOldPage() = checkUnreadablePhoto(camera)
+
+    private fun checkUndoApplyAfterRetake(screen: Screen) {
+        twoPages(screen)
+        click("scan_apply_all")
+        val applied = savedPages(screen)
+        assertEquals(40, applied[1].filterIntensityPercent)
+        scrollTo("${screen.thumb}_1")
+        compose.onNodeWithTag("${screen.thumb}_1").performClick()
+        compose.waitForIdle()
+        retake(screen)
+        registry.answerCamera(true)
+        cancelCrop()
+        compose.onNodeWithText(EnglishStrings.undoAction).performClick()
+        compose.waitForIdle()
+        val after = savedPages(screen)
+        assertEquals("the old look", 100, after[1].filterIntensityPercent)
+        assertNotEquals("the new photo", applied[1].uri, after[1].uri)
+        assertEquals(0, after[1].rotationDegrees)
+        assertEquals(applied[0], after[0])
+    }
+
+    @Test
+    fun scanner_undoApplyToAllAfterARetake_keepsTheNewPhoto() = checkUndoApplyAfterRetake(scanner)
+
+    @Test
+    fun camera_undoApplyToAllAfterARetake_keepsTheNewPhoto() = checkUndoApplyAfterRetake(camera)
+
+    // ---- the saved batches ----
+
+    private fun read(vararg saved: String) = readImportBatch(saved.toList()).run { Triple(crop, target, photos) }
+
+    @Test
+    fun savedBatches_ofOlderLayouts_keepTheirPhotos_andNeverCrash() {
+        val uris = listOf("file:///a", "content://b/c")
+        assertEquals(Triple(true, "page", uris), read("id", "v2", "true", "page", uris[0], uris[1]))
+        assertEquals(Triple(false, null, uris), read("id", "v2", "false", "", uris[0], uris[1]))
+        assertEquals(Triple(false, null, uris.take(1)), read("id", uris[0])) // 1.3.0
+        assertEquals(Triple(false, null, uris), read("id", uris[0], uris[1]))
+        assertEquals(Triple(false, null, uris.take(1)), read("id", "true", uris[0]))
+        assertEquals(Triple(false, null, emptyList<String>()), read("id"))
+        assertEquals(Triple(false, null, emptyList<String>()), read("id", "v2"))
+    }
+
     // ---- the import of the new photo ----
 
     @Test
@@ -349,6 +512,7 @@ class ScanRetakeTest {
                     Uri.parse("$uri/upright")
                 },
                 autoCrop = true,
+                readable = { _, _ -> true },
                 onRetaken = { id, uri -> retaken += id to uri },
                 onImported = { uris, _ -> added += uris }
             )

@@ -111,25 +111,6 @@ fun DocumentScannerScreen(
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
     var showGrid by rememberSaveable { mutableStateOf(false) }
 
-    // A retake from the camera opens the crop dialog like any single new photo.
-    val retaken = { id: String, uri: Uri, fromCamera: Boolean ->
-        val result = scannedPages.retake(id, uri, ScanLook(defaultFilter, defaultIntensity, defaultSharpen))
-        scannedPages = result.pages
-        if (result.added) activePageIndex = result.pages.lastIndex
-        if (fromCamera && cropPageId == null) cropPageId = result.pageId
-    }
-
-    val importer = rememberPhotoImporter(
-        autoCrop = true,
-        onRetaken = { id, uri -> retaken(id, uri, true) }
-    ) { uris, crops ->
-        val added = PdfEngine.mapScanPagesToItems(uris, defaultFilter, defaultIntensity, defaultSharpen)
-            .mapIndexed { i, page -> page.withImportCrop(crops.getOrNull(i)) }
-        scannedPages = scannedPages + added
-        activePageIndex = scannedPages.lastIndex
-        if (cropPageId == null) cropPageId = added.singleOrNull()?.id
-    }
-
     val applyToAll = rememberApplyToAll(
         pages = { scannedPages },
         onPages = { scannedPages = it },
@@ -140,6 +121,27 @@ fun DocumentScannerScreen(
             defaultSharpen = it.sharpen
         }
     )
+    val captureFailed = rememberCaptureFailure(applyToAll.snackbar)
+
+    // A retake from the camera opens the crop dialog like any single new photo.
+    val retaken = { id: String, uri: Uri, fromCamera: Boolean ->
+        val result = scannedPages.retake(id, uri, ScanLook(defaultFilter, defaultIntensity, defaultSharpen))
+        scannedPages = result.pages
+        if (result.added) activePageIndex = result.pages.lastIndex
+        if (fromCamera && cropPageId == null) cropPageId = result.pageId
+    }
+
+    val importer = rememberPhotoImporter(
+        autoCrop = true,
+        onRetaken = { id, uri -> retaken(id, uri, true) },
+        onRetakeFailed = captureFailed
+    ) { uris, crops ->
+        val added = PdfEngine.mapScanPagesToItems(uris, defaultFilter, defaultIntensity, defaultSharpen)
+            .mapIndexed { i, page -> page.withImportCrop(crops.getOrNull(i)) }
+        scannedPages = scannedPages + added
+        activePageIndex = scannedPages.lastIndex
+        if (cropPageId == null) cropPageId = added.singleOrNull()?.id
+    }
 
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
@@ -152,7 +154,8 @@ fun DocumentScannerScreen(
             scannedPages = scannedPages + added
             activePageIndex = scannedPages.lastIndex
         },
-        onScanRetaken = { id, uri -> retaken(id, uri, false) }
+        onScanRetaken = { id, uri -> retaken(id, uri, false) },
+        onFailed = captureFailed
     )
 
     val safeActiveIndex = activePageIndex.coerceIn(0, (scannedPages.size - 1).coerceAtLeast(0))

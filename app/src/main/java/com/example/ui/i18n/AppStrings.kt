@@ -620,6 +620,11 @@ sealed interface AppStrings {
         EnglishStrings -> "Retake"
     }
 
+    fun scanCaptureFailed(): String = when (this) {
+        ArabicStrings -> "تعذّر التقاط الصورة"
+        EnglishStrings -> "Could not take the photo"
+    }
+
     fun scanAllPages(): String = when (this) {
         ArabicStrings -> "كل الصفحات"
         EnglishStrings -> "All pages"

@@ -76,5 +76,7 @@ class AppStringsCropTest {
     fun `the retake string is right in both languages`() {
         assertEquals("إعادة تصوير", ArabicStrings.scanRetake())
         assertEquals("Retake", EnglishStrings.scanRetake())
+        assertEquals("تعذّر التقاط الصورة", ArabicStrings.scanCaptureFailed())
+        assertEquals("Could not take the photo", EnglishStrings.scanCaptureFailed())
     }
 }

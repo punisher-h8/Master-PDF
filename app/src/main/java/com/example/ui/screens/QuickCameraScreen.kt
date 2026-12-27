@@ -125,6 +125,9 @@ fun QuickCameraScreen(
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
     var showGrid by rememberSaveable { mutableStateOf(false) }
 
+    val applyToAll = rememberApplyToAll(pages = { capturedPages }, onPages = { capturedPages = it })
+    val captureFailed = rememberCaptureFailure(applyToAll.snackbar)
+
     // A retake from the camera opens the crop dialog like any single new photo.
     val retaken = { id: String, uri: Uri, fromCamera: Boolean ->
         val result = capturedPages.retake(id, uri, ScanLook(selectedPreset.defaultFilter, defaultIntensity, defaultSharpen))
@@ -135,7 +138,8 @@ fun QuickCameraScreen(
 
     val importer = rememberPhotoImporter(
         autoCrop = selectedPreset != CameraCapturePreset.PHOTO,
-        onRetaken = { id, uri -> retaken(id, uri, true) }
+        onRetaken = { id, uri -> retaken(id, uri, true) },
+        onRetakeFailed = captureFailed
     ) { uris, crops ->
         val added = PdfEngine.mapScanPagesToItems(uris, selectedPreset.defaultFilter, defaultIntensity, defaultSharpen)
             .mapIndexed { i, page -> page.withImportCrop(crops.getOrNull(i)) }
@@ -143,8 +147,6 @@ fun QuickCameraScreen(
         activeIndex = capturedPages.lastIndex
         if (cropPageId == null) cropPageId = added.singleOrNull()?.id
     }
-
-    val applyToAll = rememberApplyToAll(pages = { capturedPages }, onPages = { capturedPages = it })
 
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
@@ -162,7 +164,8 @@ fun QuickCameraScreen(
             capturedPages = capturedPages + added
             activeIndex = capturedPages.lastIndex
         },
-        onScanRetaken = { id, uri -> retaken(id, uri, false) }
+        onScanRetaken = { id, uri -> retaken(id, uri, false) },
+        onFailed = captureFailed
     )
 
     val triggerCameraCapture = {
