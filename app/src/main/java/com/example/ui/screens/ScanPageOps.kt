@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import com.example.data.CropQuad
 import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
+import java.util.UUID
 
 // The changes to the list of scanned pages, shared by both scanner screens. All pure.
 
@@ -41,6 +43,24 @@ fun ScannedPageItem.withImportCrop(found: ImportCrop?): ScannedPageItem =
 
 /** The user applied the crop dialog ([quad] null = the whole image): nothing left to check. */
 fun ScannedPageItem.withCrop(quad: CropQuad?): ScannedPageItem = copy(crop = quad, cropNeedsReview = false)
+
+/**
+ * Page [id] with a new photo: same place and look; rotation and crop start again. Unchanged if
+ * there is no such page.
+ */
+fun List<ScannedPageItem>.replacePhoto(id: String, uri: Uri): List<ScannedPageItem> = map {
+    if (it.id == id) it.copy(uri = uri, rotationDegrees = 0, crop = null, cropNeedsReview = false) else it
+}
+
+/** The list after a retake, and the page that has the new photo ([added]: it is a new one). */
+data class Retaken(val pages: List<ScannedPageItem>, val pageId: String, val added: Boolean)
+
+/** [replacePhoto]; if the page is gone meanwhile, the photo is a new last page with [look]. */
+fun List<ScannedPageItem>.retake(id: String, uri: Uri, look: ScanLook): Retaken {
+    if (any { it.id == id }) return Retaken(replacePhoto(id, uri), id, added = false)
+    val page = ScannedPageItem(id = UUID.randomUUID().toString(), uri = uri).withLook(look)
+    return Retaken(this + page, page.id, added = true)
+}
 
 /** The page [id] at [toIndex] (clamped); the others keep their order. */
 fun List<ScannedPageItem>.movePage(id: String, toIndex: Int): List<ScannedPageItem> {

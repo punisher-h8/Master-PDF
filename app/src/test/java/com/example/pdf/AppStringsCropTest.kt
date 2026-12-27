@@ -71,4 +71,10 @@ class AppStringsCropTest {
         assertEquals("1 page deleted", EnglishStrings.scanPagesDeleted(1))
         assertEquals("2 pages deleted", EnglishStrings.scanPagesDeleted(2))
     }
+
+    @Test
+    fun `the retake string is right in both languages`() {
+        assertEquals("إعادة تصوير", ArabicStrings.scanRetake())
+        assertEquals("Retake", EnglishStrings.scanRetake())
+    }
 }

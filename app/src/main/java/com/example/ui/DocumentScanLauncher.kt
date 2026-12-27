@@ -16,32 +16,35 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 
 /**
- * Options for the ML Kit Document Scanner: gallery import allowed, capped at 30 pages (matching
- * the legacy gallery picker's `maxItems = 30`), JPEG page output, full scanner UI (review,
- * reorder, retake).
+ * Options for the ML Kit Document Scanner: gallery import allowed, capped at [pageLimit] pages
+ * (30 for new pages, matching the legacy gallery picker's `maxItems = 30`), JPEG page output,
+ * full scanner UI (review, reorder, retake).
  */
-fun createDocumentScannerOptions(): GmsDocumentScannerOptions =
+fun createDocumentScannerOptions(pageLimit: Int = 30): GmsDocumentScannerOptions =
     GmsDocumentScannerOptions.Builder()
         .setGalleryImportAllowed(true)
-        .setPageLimit(30)
+        .setPageLimit(pageLimit)
         .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
         .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
         .build()
 
 /**
  * Remembers a launcher for Google's ML Kit Document Scanner (edge detection + perspective
- * correction). Calling the returned lambda attempts to start the scanner:
+ * correction). Calling the returned lambda with a page limit attempts to start the scanner;
+ * `onStart` runs only if this call is accepted (no other scan is in flight), before anything else:
  * - [onPagesCaptured] fires with the ordered list of scanned page image URIs once the user
  *   finishes the scan flow (an empty list if they backed out after selecting zero pages).
  * - [onUnavailable] fires only if the scanner intent itself could not be obtained or launched
  *   (e.g. the Play Services module isn't installed/available) — never when the user simply
  *   cancels a scan that did launch.
+ * - [onCancelled] fires when a scan that did launch is left without a result.
  */
 @Composable
 fun rememberDocumentScanLauncher(
     onPagesCaptured: (List<Uri>) -> Unit,
-    onUnavailable: () -> Unit
-): () -> Unit {
+    onUnavailable: () -> Unit,
+    onCancelled: () -> Unit = {}
+): (pageLimit: Int, onStart: () -> Unit) -> Unit {
     val context = LocalContext.current
     val activity = context as Activity
 
@@ -60,19 +63,22 @@ fun rememberDocumentScanLauncher(
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
             val uris = scanResult?.pages.orEmpty().map { it.imageUri }
             onPagesCaptured(uris)
+        } else {
+            // Any other resultCode (including RESULT_CANCELED) means the user cancelled a scan
+            // that did launch successfully — not an "unavailable" scanner.
+            onCancelled()
         }
-        // Any other resultCode (including RESULT_CANCELED) means the user cancelled a scan that
-        // did launch successfully — not an "unavailable" scanner, so no callback fires here.
         isLaunching = false
     }
 
-    return {
+    return { pageLimit, onStart ->
         if (isLaunching) {
             // A scan is already in flight (e.g. a second tap before the first result/failure
             // callback landed) — ignore this call rather than starting a second session.
         } else {
             isLaunching = true
-            GmsDocumentScanning.getClient(createDocumentScannerOptions())
+            onStart()
+            GmsDocumentScanning.getClient(createDocumentScannerOptions(pageLimit))
                 .getStartScanIntent(activity)
                 .addOnSuccessListener { intentSender ->
                     try {

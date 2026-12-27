@@ -16,6 +16,8 @@ import com.example.ui.screens.look
 import com.example.ui.screens.looksById
 import com.example.ui.screens.movePage
 import com.example.ui.screens.previewKey
+import com.example.ui.screens.replacePhoto
+import com.example.ui.screens.retake
 import com.example.ui.screens.restoreDeleted
 import com.example.ui.screens.restoreLooks
 import com.example.ui.screens.undoApplyLook
@@ -144,6 +146,33 @@ class ScanPageOpsTest {
         assertEquals(0, activeIndexAfter(pages, 1, emptyList()))
         assertEquals(2, activeIndexAfter(emptyList(), 0, pages))
         assertEquals(2, activeIndexAfter(pages, 9, pages))
+    }
+
+    // ---- retake ----
+
+    private val shot = Uri.parse("file:///new")
+    private val retakenA = a.copy(uri = shot, rotationDegrees = 0, crop = null, cropNeedsReview = false)
+
+    @Test
+    fun replacePhoto_keepsIdPlaceAndLook_startsRotationAndCropAgain() {
+        assertEquals(listOf(retakenA, b, c), pages.replacePhoto("a", shot))
+        assertEquals(pages, pages.replacePhoto("nope", shot))
+        assertEquals(emptyList<ScannedPageItem>(), emptyList<ScannedPageItem>().replacePhoto("a", shot))
+    }
+
+    @Test
+    fun retake_replaces_orAddsAtTheEndWhenThePageIsGone() {
+        val replaced = pages.retake("a", shot, lookOfB)
+        assertEquals(listOf(retakenA, b, c), replaced.pages)
+        assertEquals("a", replaced.pageId)
+        assertEquals(false, replaced.added)
+
+        val gone = listOf(b, c).retake("a", shot, lookOfB)
+        assertEquals(true, gone.added)
+        assertEquals(listOf(b, c), gone.pages.dropLast(1))
+        val new = gone.pages.last()
+        assertEquals(ScannedPageItem(gone.pageId, shot).withLook(lookOfB), new)
+        assertEquals(false, gone.pageId in listOf("a", "b", "c"))
     }
 
     // ---- what a thumbnail is kept under ----

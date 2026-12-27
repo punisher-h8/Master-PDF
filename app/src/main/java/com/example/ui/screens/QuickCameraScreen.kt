@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -76,7 +74,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import com.example.audio.UiSoundType
 import com.example.data.PageSizePreset
 import com.example.data.ScanFilterMode
@@ -86,7 +83,6 @@ import com.example.pdf.PdfEngine
 import com.example.ui.components.rememberUiFeedbackAction
 import com.example.ui.components.tactileClickable
 import com.example.ui.i18n.LocalAppStrings
-import com.example.ui.rememberDocumentScanLauncher
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -125,13 +121,22 @@ fun QuickCameraScreen(
     }
     var showFinishSheet by rememberSaveable { mutableStateOf(false) }
     var sheetMessage by remember { mutableStateOf<String?>(null) }
-    var pendingCaptureUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var cameraDeniedBanner by remember { mutableStateOf(false) }
     // The page whose crop dialog is open. A single new photo opens it by itself.
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
     var showGrid by rememberSaveable { mutableStateOf(false) }
 
-    val importer = rememberPhotoImporter(autoCrop = selectedPreset != CameraCapturePreset.PHOTO) { uris, crops ->
+    // A retake from the camera opens the crop dialog like any single new photo.
+    val retaken = { id: String, uri: Uri, fromCamera: Boolean ->
+        val result = capturedPages.retake(id, uri, ScanLook(selectedPreset.defaultFilter, defaultIntensity, defaultSharpen))
+        capturedPages = result.pages
+        if (result.added) activeIndex = result.pages.lastIndex
+        if (fromCamera && cropPageId == null) cropPageId = result.pageId
+    }
+
+    val importer = rememberPhotoImporter(
+        autoCrop = selectedPreset != CameraCapturePreset.PHOTO,
+        onRetaken = { id, uri -> retaken(id, uri, true) }
+    ) { uris, crops ->
         val added = PdfEngine.mapScanPagesToItems(uris, selectedPreset.defaultFilter, defaultIntensity, defaultSharpen)
             .mapIndexed { i, page -> page.withImportCrop(crops.getOrNull(i)) }
         capturedPages = capturedPages + added
@@ -141,37 +146,13 @@ fun QuickCameraScreen(
 
     val applyToAll = rememberApplyToAll(pages = { capturedPages }, onPages = { capturedPages = it })
 
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture()
-    ) { success ->
-        val uri = pendingCaptureUri
-        pendingCaptureUri = null
-        if (success && uri != null) importer.import(listOf(uri))
-    }
-
-    val launchCamera = {
-        val uri = PdfEngine.createCameraCaptureUri(context)
-        pendingCaptureUri = uri
-        takePictureLauncher.launch(uri)
-    }
-
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            cameraDeniedBanner = false
-            launchCamera()
-        } else {
-            cameraDeniedBanner = true
-        }
-    }
-
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
     ) { uris -> importer.import(uris) }
 
-    val scanLauncher = rememberDocumentScanLauncher(
-        onPagesCaptured = { uris ->
+    val capture = rememberPageCapture(
+        importer = importer,
+        onScanned = { uris ->
             val added = PdfEngine.mapScanPagesToItems(
                 uris,
                 selectedPreset.defaultFilter,
@@ -181,23 +162,12 @@ fun QuickCameraScreen(
             capturedPages = capturedPages + added
             activeIndex = capturedPages.lastIndex
         },
-        onUnavailable = {
-            val hasPerm = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasPerm) {
-                cameraDeniedBanner = false
-                launchCamera()
-            } else {
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-            }
-        }
+        onScanRetaken = { id, uri -> retaken(id, uri, false) }
     )
 
     val triggerCameraCapture = {
         playNav()
-        scanLauncher()
+        capture.add()
     }
 
     val safeIndex = activeIndex.coerceIn(0, (capturedPages.size - 1).coerceAtLeast(0))
@@ -296,7 +266,7 @@ fun QuickCameraScreen(
                 }
             }
 
-            if (cameraDeniedBanner) {
+            if (capture.cameraDenied) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(
@@ -389,6 +359,15 @@ fun QuickCameraScreen(
                                         onHoldChange = { compareHeld = it },
                                         modifier = Modifier.testTag("camera_compare_button")
                                     )
+                                    IconButton(
+                                        onClick = {
+                                            playNav()
+                                            capture.retake(activePage.id)
+                                        },
+                                        modifier = Modifier.testTag("camera_retake_button")
+                                    ) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = strings.scanRetake())
+                                    }
                                     IconButton(
                                         onClick = {
                                             playToggle()

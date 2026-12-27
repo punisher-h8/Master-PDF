@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -34,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -74,14 +73,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import com.example.data.PageSizePreset
 import com.example.data.ScanFilterMode
 import com.example.data.ScanOutputFormat
 import com.example.data.ScannedPageItem
 import com.example.pdf.PdfEngine
 import com.example.ui.i18n.LocalAppStrings
-import com.example.ui.rememberDocumentScanLauncher
 
 // The Clean filters come first in the chip row, as the recommended choice.
 private val SCAN_FILTER_CHIPS: List<ScanFilterMode> = listOf(ScanFilterMode.CLEAN, ScanFilterMode.NATURAL, ScanFilterMode.CLEAN_GRAY)
@@ -110,13 +107,22 @@ fun DocumentScannerScreen(
     val pageSize = PageSizePreset.A4
     var showFinishSheet by rememberSaveable { mutableStateOf(false) }
     var sheetMessage by remember { mutableStateOf<String?>(null) }
-    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var cameraDeniedBanner by remember { mutableStateOf(false) }
     // The page whose crop dialog is open. A single new photo opens it by itself.
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
     var showGrid by rememberSaveable { mutableStateOf(false) }
 
-    val importer = rememberPhotoImporter(autoCrop = true) { uris, crops ->
+    // A retake from the camera opens the crop dialog like any single new photo.
+    val retaken = { id: String, uri: Uri, fromCamera: Boolean ->
+        val result = scannedPages.retake(id, uri, ScanLook(defaultFilter, defaultIntensity, defaultSharpen))
+        scannedPages = result.pages
+        if (result.added) activePageIndex = result.pages.lastIndex
+        if (fromCamera && cropPageId == null) cropPageId = result.pageId
+    }
+
+    val importer = rememberPhotoImporter(
+        autoCrop = true,
+        onRetaken = { id, uri -> retaken(id, uri, true) }
+    ) { uris, crops ->
         val added = PdfEngine.mapScanPagesToItems(uris, defaultFilter, defaultIntensity, defaultSharpen)
             .mapIndexed { i, page -> page.withImportCrop(crops.getOrNull(i)) }
         scannedPages = scannedPages + added
@@ -135,53 +141,18 @@ fun DocumentScannerScreen(
         }
     )
 
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture()
-    ) { success ->
-        val uri = pendingCameraUri
-        pendingCameraUri = null
-        if (success && uri != null) importer.import(listOf(uri))
-    }
-
-    val launchCameraCapture = {
-        val uri = PdfEngine.createCameraCaptureUri(context)
-        pendingCameraUri = uri
-        takePictureLauncher.launch(uri)
-    }
-
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            cameraDeniedBanner = false
-            launchCameraCapture()
-        } else {
-            cameraDeniedBanner = true
-        }
-    }
-
     val pickImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
     ) { uris -> importer.import(uris) }
 
-    val scanLauncher = rememberDocumentScanLauncher(
-        onPagesCaptured = { uris ->
+    val capture = rememberPageCapture(
+        importer = importer,
+        onScanned = { uris ->
             val added = PdfEngine.mapScanPagesToItems(uris, defaultFilter, defaultIntensity, defaultSharpen)
             scannedPages = scannedPages + added
             activePageIndex = scannedPages.lastIndex
         },
-        onUnavailable = {
-            val hasPerm = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasPerm) {
-                cameraDeniedBanner = false
-                launchCameraCapture()
-            } else {
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-            }
-        }
+        onScanRetaken = { id, uri -> retaken(id, uri, false) }
     )
 
     val safeActiveIndex = activePageIndex.coerceIn(0, (scannedPages.size - 1).coerceAtLeast(0))
@@ -239,7 +210,7 @@ fun DocumentScannerScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Button(
-                        onClick = { scanLauncher() },
+                        onClick = capture.add,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -283,7 +254,7 @@ fun DocumentScannerScreen(
                 }
             }
 
-            if (cameraDeniedBanner) {
+            if (capture.cameraDenied) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(
@@ -424,6 +395,12 @@ fun DocumentScannerScreen(
                                         modifier = Modifier.testTag("scanner_move_down_button")
                                     ) {
                                         Icon(Icons.Default.ArrowDownward, contentDescription = strings.scanMoveLater())
+                                    }
+                                    IconButton(
+                                        onClick = { capture.retake(activePage.id) },
+                                        modifier = Modifier.testTag("scanner_retake_button")
+                                    ) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = strings.scanRetake())
                                     }
                                     IconButton(
                                         onClick = { edits.delete(setOf(activePage.id)) },

@@ -106,7 +106,7 @@ class ScanToolbarLayoutTest {
             "scanner_page_card",
             listOf(
                 "scanner_rotate_button", "scanner_crop_button", "scanner_compare_button",
-                "scanner_move_up_button", "scanner_move_down_button", "scanner_delete_page_button"
+                "scanner_move_up_button", "scanner_move_down_button", "scanner_delete_page_button", "scanner_retake_button"
             )
         )
     }
@@ -122,7 +122,7 @@ class ScanToolbarLayoutTest {
         compose.onNodeWithTag("camera_empty_gallery_button").performClick()
         assertInsideCard(
             "camera_page_card",
-            listOf("camera_rotate_button", "camera_crop_button", "camera_compare_button", "camera_delete_shot_button")
+            listOf("camera_rotate_button", "camera_crop_button", "camera_compare_button", "camera_delete_shot_button", "camera_retake_button")
         )
     }
 }

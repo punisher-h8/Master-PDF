@@ -615,6 +615,11 @@ sealed interface AppStrings {
         EnglishStrings -> "Page edges not found. Check the crop"
     }
 
+    fun scanRetake(): String = when (this) {
+        ArabicStrings -> "إعادة تصوير"
+        EnglishStrings -> "Retake"
+    }
+
     fun scanAllPages(): String = when (this) {
         ArabicStrings -> "كل الصفحات"
         EnglishStrings -> "All pages"

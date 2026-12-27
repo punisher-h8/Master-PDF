@@ -106,7 +106,11 @@ suspend fun suggestImportCrop(
 }
 
 /** See [rememberPhotoImporter]. */
-internal class PhotoImporter(val isImporting: Boolean, val import: (List<Uri>) -> Unit)
+internal class PhotoImporter(
+    val isImporting: Boolean,
+    val import: (List<Uri>) -> Unit,
+    val replace: (pageId: String, uri: Uri) -> Unit
+)
 
 /**
  * Makes new photos upright ([PdfEngine.normalizeImportedImage]) in the background, one batch at a
@@ -116,25 +120,30 @@ internal class PhotoImporter(val isImporting: Boolean, val import: (List<Uri>) -
  *
  * With [autoCrop] (read when the batch is added) every photo of a batch of two or more comes with
  * its [ImportCrop], in the same order; otherwise the crops are empty.
+ *
+ * A retake ([PhotoImporter.replace]) is a batch of one photo for a page; it goes to [onRetaken].
  */
 @Composable
 internal fun rememberPhotoImporter(
     normalize: suspend (Context, Uri) -> Uri = { context, uri -> PdfEngine.normalizeImportedImage(context, uri) },
     autoCrop: Boolean = false,
     suggestCrop: suspend (Context, Uri) -> ImportCrop = { context, uri -> suggestImportCrop(context, uri) },
+    onRetaken: (pageId: String, uri: Uri) -> Unit = { _, _ -> },
     onImported: (uris: List<Uri>, crops: List<ImportCrop>) -> Unit
 ): PhotoImporter {
     val context = LocalContext.current
     val deliver by rememberUpdatedState(onImported)
     val cropWanted by rememberUpdatedState(autoCrop)
+    val retaken by rememberUpdatedState(onRetaken)
     // Each batch is its own id (two batches can hold the same photos), whether to crop it,
-    // and its uris.
+    // the page it retakes (empty: new pages) and its uris.
     var batches by rememberSaveable { mutableStateOf(ArrayList<ArrayList<String>>()) }
 
     val current = batches.firstOrNull()
     LaunchedEffect(current?.first()) {
         if (current == null) return@LaunchedEffect
-        val photos = current.drop(2)
+        val target = current[2]
+        val photos = current.drop(3)
         val crop = current[1].toBoolean() && photos.size > 1
         val upright = ArrayList<Uri>()
         val crops = ArrayList<ImportCrop>()
@@ -147,18 +156,22 @@ internal fun rememberPhotoImporter(
         // batch twice or not at all. Explicit, because Compose tests resume an effect on the
         // background thread, and a write from there during a recomposition was sometimes missed.
         withContext(Dispatchers.Main.immediate) {
-            deliver(upright, crops)
+            if (target.isEmpty()) deliver(upright, crops) else retaken(target, upright.single())
             batches = ArrayList(batches.drop(1))
         }
     }
-    val import = remember {
-        { uris: List<Uri> ->
+    val enqueue = remember {
+        { uris: List<Uri>, target: String ->
             if (uris.isNotEmpty()) {
-                val batch = arrayListOf(UUID.randomUUID().toString(), cropWanted.toString())
+                val batch = arrayListOf(UUID.randomUUID().toString(), cropWanted.toString(), target)
                 uris.mapTo(batch) { it.toString() }
                 batches = ArrayList(batches).apply { add(batch) }
             }
         }
     }
-    return PhotoImporter(isImporting = current != null, import = import)
+    return PhotoImporter(
+        isImporting = current != null,
+        import = remember { { uris: List<Uri> -> enqueue(uris, "") } },
+        replace = remember { { pageId: String, uri: Uri -> enqueue(listOf(uri), pageId) } }
+    )
 }
