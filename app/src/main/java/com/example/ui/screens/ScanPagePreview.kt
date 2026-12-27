@@ -33,6 +33,7 @@ import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
 import com.example.pdf.PdfEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
@@ -112,30 +113,30 @@ internal fun resetPreviewQueueForTests() {
 }
 
 private suspend fun renderPreview(context: Context, item: ScannedPageItem): Bitmap? =
-    renderOneAtATime(previewRenderLock, context, item, PREVIEW_MAX_SIDE)
+    withContext(Dispatchers.Default) {
+        previewRenderLock.withLock { renderOrNull(context, item, PREVIEW_MAX_SIDE) }
+    }
 
 /**
- * Renders on the default dispatcher, one at a time per [lock]. A superseded job that is still waiting for
- * its turn leaves at once (the lock is cancellable and the check follows it). Any failure,
- * including running out of memory, gives null so the placeholder stays; only the exception class name is logged.
+ * Renders on the calling thread; the caller holds the lock of its queue. A superseded job that
+ * was still waiting for its turn leaves at once (the lock is cancellable and the check follows
+ * it). Any failure, including running out of memory, gives null so the placeholder stays; only
+ * the exception class name is logged.
  */
-internal suspend fun renderOneAtATime(lock: Mutex, context: Context, item: ScannedPageItem, maxSide: Int): Bitmap? =
-    withContext(Dispatchers.Default) {
-        val scope = this
-        lock.withLock {
-            ensureActive()
-            try {
-                // Checks between decode and filter let a superseded render stop early.
-                PdfEngine.renderScanPreview(context, item, maxSide, checkpoint = { scope.ensureActive() })
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                // Class name only: never a page name, uri or image data.
-                Log.w("ScanPagePreview", "preview render failed: ${t.javaClass.simpleName}")
-                null
-            }
-        }
+internal suspend fun renderOrNull(context: Context, item: ScannedPageItem, maxSide: Int): Bitmap? {
+    val job = currentCoroutineContext()
+    job.ensureActive()
+    return try {
+        // Checks between decode and filter let a superseded render stop early.
+        PdfEngine.renderScanPreview(context, item, maxSide, checkpoint = { job.ensureActive() })
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        // Class name only: never a page name, uri or image data.
+        Log.w("ScanPagePreview", "preview render failed: ${t.javaClass.simpleName}")
+        null
     }
+}
 
 /**
  * The big page preview. It shows the bitmap produced by [PdfEngine.renderScanPreview], i.e. the

@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -109,9 +111,39 @@ class ScanThumbnailTest {
 
     @Test
     fun doesNotWaitForTheEditorPreview() = runBlocking {
-        previewRenderLock.lock()
-        val loaded = withTimeout(20_000) { listOf(item("a"), item("b")).map { async { loadThumbnail(context, it) } }.awaitAll() }
-        assertTrue(loaded.all { it != null })
+        val lock = previewRenderLock
+        lock.lock()
+        try {
+            val loaded = withTimeout(20_000) { listOf(item("a"), item("b")).map { async { loadThumbnail(context, it) } }.awaitAll() }
+            assertTrue(loaded.all { it != null })
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    @Test
+    fun theSamePictureWantedTwice_isRenderedOnce() = runBlocking {
+        val a = item()
+        val both = withTimeout(20_000) { List(2) { async { loadThumbnail(context, a) } }.awaitAll() }
+        assertTrue(both[0] != null)
+        assertSame(both[0], both[1])
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun lowMemory_emptiesTheCache_beingHiddenDoesNot() {
+        val app = context.applicationContext as Application
+        val a = item()
+        for (level in listOf(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)) {
+            load(a)
+            app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            assertTrue(cachedThumbnail(a.previewKey()) != null)
+            app.onTrimMemory(level)
+            assertNull(cachedThumbnail(a.previewKey()))
+        }
+        load(a)
+        app.onLowMemory()
+        assertNull(cachedThumbnail(a.previewKey()))
     }
 
     @Test

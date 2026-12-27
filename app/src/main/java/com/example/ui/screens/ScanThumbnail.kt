@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,9 +36,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.data.ScannedPageItem
 import com.example.ui.i18n.LocalAppStrings
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val THUMBNAIL_MAX_SIDE = 320
@@ -51,19 +55,49 @@ private val thumbnails = object : LruCache<PreviewKey, ImageBitmap>(THUMBNAIL_CA
 @Volatile
 private var thumbnailLock = Mutex()
 
+/** Gives the pictures back when memory is short. Holds no context; the application holds it. */
+private object ThumbnailTrimmer : ComponentCallbacks2 {
+    private val registered = AtomicBoolean(false)
+
+    fun registerOnce(context: Context) {
+        if (registered.compareAndSet(false, true)) context.applicationContext.registerComponentCallbacks(this)
+    }
+
+    fun forgetForTests() = registered.set(false)
+
+    @Suppress("DEPRECATION") // the RUNNING levels still arrive on older Android versions
+    override fun onTrimMemory(level: Int) {
+        // Being hidden, e.g. behind the camera, is not a lack of memory.
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+            level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) thumbnails.evictAll()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() = thumbnails.evictAll()
+
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+}
+
 internal fun resetThumbnailsForTests() {
     thumbnailLock = Mutex()
     thumbnails.evictAll()
+    ThumbnailTrimmer.forgetForTests() // every test has its own application
 }
 
 internal fun cachedThumbnail(key: PreviewKey): ImageBitmap? = thumbnails.get(key)
 
 /** The small picture of [item], from memory or rendered off the main thread; null if unreadable. */
 internal suspend fun loadThumbnail(context: Context, item: ScannedPageItem): ImageBitmap? {
+    ThumbnailTrimmer.registerOnce(context)
     val key = item.previewKey()
-    return cachedThumbnail(key)
-        ?: renderOneAtATime(thumbnailLock, context, item, THUMBNAIL_MAX_SIDE)?.asImageBitmap()
-            ?.also { thumbnails.put(key, it) }
+    return cachedThumbnail(key) ?: withContext(Dispatchers.Default) {
+        thumbnailLock.withLock {
+            // The strip and the grid may have waited for the same picture.
+            cachedThumbnail(key) ?: renderOrNull(context, item, THUMBNAIL_MAX_SIDE)?.asImageBitmap()
+                ?.also { thumbnails.put(key, it) }
+        }
+    }
 }
 
 /**

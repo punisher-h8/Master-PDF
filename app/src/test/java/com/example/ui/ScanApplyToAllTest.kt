@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -108,10 +109,12 @@ class ScanApplyToAllTest {
     private fun scrollTo(tag: String) =
         compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasTestTag(tag))
 
-    private fun importPhotos(galleryTag: String) {
+    private fun importPhotos(galleryTag: String, total: Int = 2) {
         compose.onNodeWithTag(galleryTag).performClick()
-        waitFor { shows("${EnglishStrings.onPageLabel} 2 / 2") }
+        waitForPage(total, total)
     }
+
+    private fun waitForPage(n: Int, of: Int) = waitFor { shows("${EnglishStrings.onPageLabel} $n / $of") }
 
     private fun setIntensity(value: Float) {
         scrollTo("scan_intensity_slider")
@@ -164,6 +167,88 @@ class ScanApplyToAllTest {
     fun camera_applyToAll_andUndo() {
         show(2) { Camera() }
         checkApplyAndUndo("camera_empty_gallery_button", "camera_thumb")
+    }
+
+    private fun undo() {
+        waitFor { shows(EnglishStrings.undoAction) }
+        compose.onNodeWithText(EnglishStrings.undoAction).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun checkApplyThenDeleteThenUndo(galleryTag: String, cardTag: String, deleteTag: String, thumb: String) {
+        importPhotos(galleryTag, total = 3)
+        setIntensity(40f)
+        applyButton().performClick()
+        openFirstPage("${thumb}_0")
+        scrollTo(cardTag)
+        compose.onNodeWithTag(deleteTag).performScrollTo().performClick()
+        waitFor { shows(EnglishStrings.scanPagesDeleted(1)) }
+        compose.onAllNodesWithText(EnglishStrings.undoAction).assertCountEquals(1)
+        undo()
+        scrollTo(cardTag)
+        waitForPage(2, 3)
+        for (i in 0..2) {
+            openFirstPage("${thumb}_$i")
+            assert(showsPercent(40)) { "page ${i + 1} lost the applied look" }
+        }
+        assert(!shows(EnglishStrings.undoAction))
+    }
+
+    @Test
+    fun scanner_deleteAfterApply_undoBringsThePageBackWithTheAppliedLook() {
+        show(3) { Scanner() }
+        checkApplyThenDeleteThenUndo("scanner_gallery_button", "scanner_page_card", "scanner_delete_page_button", "scanned_thumb")
+    }
+
+    @Test
+    fun camera_deleteAfterApply_undoBringsThePageBackWithTheAppliedLook() {
+        show(3) { Camera() }
+        checkApplyThenDeleteThenUndo("camera_empty_gallery_button", "camera_page_card", "camera_delete_shot_button", "camera_thumb")
+    }
+
+    private fun checkDeleteThenApply(galleryTag: String, cardTag: String, deleteTag: String) {
+        importPhotos(galleryTag, total = 3)
+        scrollTo(cardTag)
+        compose.onNodeWithTag(deleteTag).performScrollTo().performClick()
+        waitFor { shows(EnglishStrings.scanPagesDeleted(1)) }
+        setIntensity(40f)
+        // Not a tap: the delete's snackbar may lie over the button until the list is scrolled on.
+        applyButton().performSemanticsAction(SemanticsActions.OnClick)
+        waitFor { shows(EnglishStrings.scanAppliedToAll()) }
+        assert(!shows(EnglishStrings.scanPagesDeleted(1)))
+        compose.onAllNodesWithText(EnglishStrings.undoAction).assertCountEquals(1)
+        undo()
+        assert(!shows(EnglishStrings.undoAction))
+        scrollTo(cardTag)
+        waitForPage(2, 2) // the look is undone, the delete is not
+    }
+
+    @Test
+    fun scanner_applyAfterDelete_offersOnlyTheLookUndo() {
+        show(3) { Scanner() }
+        checkDeleteThenApply("scanner_gallery_button", "scanner_page_card", "scanner_delete_page_button")
+    }
+
+    @Test
+    fun camera_applyAfterDelete_offersOnlyTheLookUndo() {
+        show(3) { Camera() }
+        checkDeleteThenApply("camera_empty_gallery_button", "camera_page_card", "camera_delete_shot_button")
+    }
+
+    @Test
+    fun scanner_theAppliedLookIsTheDefaultForNewPages_untilUndone() {
+        show(2) { Scanner() }
+        importPhotos("scanner_gallery_button")
+        setIntensity(40f) // page 2, and the default
+        openFirstPage("scanned_thumb_0")
+        applyButton().performClick() // 100 from page 1
+        scrollTo("scanner_gallery_button")
+        importPhotos("scanner_gallery_button", total = 4)
+        assert(showsPercent(100))
+        undo()
+        scrollTo("scanner_gallery_button")
+        importPhotos("scanner_gallery_button", total = 6)
+        assert(showsPercent(40))
     }
 
     @Test

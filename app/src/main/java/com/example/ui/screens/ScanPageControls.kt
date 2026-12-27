@@ -110,7 +110,8 @@ internal fun rememberApplyToAll(
                 setPages(currentPages().undoApplyLook(undo.applied, undo.before))
                 if (undo.defaults != null && currentDefaults?.invoke() == undo.applied) setDefaults(undo.defaults)
             }
-            pending = null
+            // A newer change may have put its own undo here meanwhile.
+            if (pending === undo) pending = null
         }
     }
 
@@ -178,7 +179,7 @@ internal fun rememberPageListEdits(
         // Already the main thread in the app; for tests, see rememberPhotoImporter.
         withContext(Dispatchers.Main.immediate) {
             if (result == SnackbarResult.ActionPerformed) change(currentPages().restoreDeleted(deleted))
-            pending = null
+            if (pending === deleted) pending = null
         }
     }
     return remember {

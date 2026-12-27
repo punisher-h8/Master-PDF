@@ -19,9 +19,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -305,6 +307,59 @@ class ScanPagesGridTest {
         assertEquals(0, closed)
     }
 
+    private fun checkMoveButtons(language: AppLanguage) {
+        showGrid(4, language)
+        val strings = if (language == AppLanguage.AR) ArabicStrings else EnglishStrings
+        val earlier = compose.onNodeWithTag("scan_grid_move_earlier")
+        val later = compose.onNodeWithTag("scan_grid_move_later")
+        compose.onNodeWithTag("scan_grid_select").performClick()
+        earlier.assertDoesNotExist()
+        cell("p1").performClick()
+        earlier.assertContentDescriptionEquals(strings.scanMoveEarlier())
+        later.assertContentDescriptionEquals(strings.scanMoveLater())
+        assertEquals(
+            "earlier is on the side the pages start from", middleOf("p0").x < middleOf("p1").x,
+            earlier.fetchSemanticsNode().boundsInRoot.center.x < later.fetchSemanticsNode().boundsInRoot.center.x
+        )
+        earlier.performClick()
+        assertEquals(listOf("p1", "p0", "p2", "p3"), order())
+        cell("p1").assertIsOn()
+        earlier.assertIsNotEnabled()
+        repeat(3) { later.assertIsEnabled().performClick() }
+        assertEquals(listOf("p0", "p2", "p3", "p1"), order())
+        cell("p1").assertIsOn()
+        later.assertIsNotEnabled()
+        earlier.assertIsEnabled()
+        // Only for exactly one page.
+        cell("p2").performClick()
+        earlier.assertDoesNotExist()
+        later.assertDoesNotExist()
+        assertTrue(opened.isEmpty() && deletes.isEmpty())
+    }
+
+    @Test
+    fun oneSelectedPage_canBeMovedWithButtons() = checkMoveButtons(AppLanguage.EN)
+
+    @Test
+    fun oneSelectedPage_canBeMovedWithButtons_rightToLeft() = checkMoveButtons(AppLanguage.AR)
+
+    @Test
+    fun aPageMovedWithTheButtons_staysInSight() {
+        showGrid(30)
+        compose.onNodeWithTag("scan_grid_select").performClick()
+        cell("p0").performClick()
+        repeat(29) {
+            compose.onNodeWithTag("scan_grid_move_later").performClick()
+            cell("p0").assertIsDisplayed()
+        }
+        assertEquals("p0", order().last())
+        repeat(29) {
+            compose.onNodeWithTag("scan_grid_move_earlier").performClick()
+            cell("p0").assertIsDisplayed()
+        }
+        assertEquals("p0", order().first())
+    }
+
     @Test
     fun leavingTheSelection_deletesNothing_andCloseCloses() {
         showGrid(3)
@@ -360,6 +415,9 @@ class ScanPagesGridTest {
         compose.onNodeWithTag("scan_grid_select").performClick()
         for (tag in listOf("scan_grid_close", "scan_grid_delete")) check(tag)
         assertTrue(shows(ArabicStrings.scanSelectedCount(0)))
+        cell("p29").performClick()
+        for (tag in listOf("scan_grid_close", "scan_grid_move_earlier", "scan_grid_move_later", "scan_grid_delete")) check(tag)
+        compose.onNodeWithText(ArabicStrings.scanSelectedCount(1)).assertIsDisplayed()
     }
 
     @Test

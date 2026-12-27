@@ -27,6 +27,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -72,6 +75,7 @@ import androidx.compose.ui.zIndex
 import com.example.data.ScannedPageItem
 import com.example.ui.i18n.LocalAppStrings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val EDGE_ZONE = 56.dp
@@ -81,6 +85,7 @@ private val EDGE_SCROLL_PER_SECOND = 900.dp
  * Every page as a thumbnail, full-screen. Tapping one opens it ([onOpen]); a long press lifts it
  * and dragging moves it ([onMove], once, when it is dropped). The select button starts choosing
  * pages to delete ([onDelete]); while choosing there is no dragging, so the two never compete.
+ * With one page chosen the header has buttons that move it: the way to reorder without a drag.
  * [snackbarHost] is where the Undo of a delete appears. Closes itself when no page is left.
  */
 @Composable
@@ -99,6 +104,7 @@ fun ScanPagesGrid(
         selection?.let { ids -> pages.mapNotNullTo(LinkedHashSet()) { page -> page.id.takeIf { it in ids } } }
     }
     val grid = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
     val close by rememberUpdatedState(onClose)
     LaunchedEffect(pages.isEmpty()) {
         // Already the main thread in the app; for tests, see rememberPhotoImporter.
@@ -111,6 +117,11 @@ fun ScanPagesGrid(
             GridHeader(
                 pageCount = pages.size,
                 selectedCount = selected?.size,
+                movableIndex = selected?.singleOrNull()?.let { id -> pages.indexOfFirst { it.id == id } },
+                onMoveTo = { index ->
+                    selected?.singleOrNull()?.let { onMove(it, index) }
+                    scope.launch { if (!grid.showsWhole(index)) grid.scrollToItem(index) }
+                },
                 onLeave = leave,
                 onSelect = { selection = ArrayList() },
                 onDelete = {
@@ -137,11 +148,19 @@ fun ScanPagesGrid(
     }
 }
 
-/** [selectedCount] null = not selecting. */
+/** Whether the place [index] is completely on screen. */
+private fun LazyGridState.showsWhole(index: Int): Boolean = layoutInfo.visibleItemsInfo.any {
+    it.index == index && it.offset.y >= layoutInfo.viewportStartOffset &&
+        it.offset.y + it.size.height <= layoutInfo.viewportEndOffset
+}
+
+/** [selectedCount] null = not selecting; [movableIndex] is the place of the only selected page. */
 @Composable
 private fun GridHeader(
     pageCount: Int,
     selectedCount: Int?,
+    movableIndex: Int?,
+    onMoveTo: (index: Int) -> Unit,
     onLeave: () -> Unit,
     onSelect: () -> Unit,
     onDelete: () -> Unit
@@ -173,6 +192,19 @@ private fun GridHeader(
                 modifier = Modifier.heightIn(min = 48.dp).testTag("scan_grid_select")
             ) { Text(strings.scanSelectPages()) }
         } else {
+            if (movableIndex != null) {
+                // Earlier is towards the start: the arrows mirror with the text direction.
+                IconButton(
+                    enabled = movableIndex > 0,
+                    onClick = { onMoveTo(movableIndex - 1) },
+                    modifier = Modifier.size(48.dp).testTag("scan_grid_move_earlier")
+                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.scanMoveEarlier()) }
+                IconButton(
+                    enabled = movableIndex < pageCount - 1,
+                    onClick = { onMoveTo(movableIndex + 1) },
+                    modifier = Modifier.size(48.dp).testTag("scan_grid_move_later")
+                ) { Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = strings.scanMoveLater()) }
+            }
             IconButton(
                 enabled = selectedCount > 0,
                 onClick = onDelete,
@@ -348,6 +380,8 @@ private fun PageCells(
             val lifted = page.id == draggedId
             val active = page.id == activeId
             val checked = selected?.contains(page.id)
+            // While selecting, the open page must not look selected.
+            val highlighted = checked ?: active
             val actions = if (selected != null) emptyList() else buildList {
                 if (index > 0) add(CustomAccessibilityAction(strings.scanMoveEarlier()) {
                     onMove(page.id, index - 1)
@@ -361,8 +395,8 @@ private fun PageCells(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(
-                    width = if (active || checked == true) 2.5.dp else 1.dp,
-                    color = if (active || checked == true) MaterialTheme.colorScheme.primary
+                    width = if (highlighted) 2.5.dp else 1.dp,
+                    color = if (highlighted) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.outlineVariant
                 ),
                 modifier = Modifier
