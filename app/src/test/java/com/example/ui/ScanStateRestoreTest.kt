@@ -39,6 +39,7 @@ import com.example.data.CropQuad
 import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
 import com.example.ui.i18n.EnglishStrings
+import com.example.ui.screens.ImportCrop
 import com.example.ui.screens.DocumentScannerScreen
 import com.example.ui.screens.ImagesToPdfScreen
 import com.example.ui.screens.QuickCameraScreen
@@ -118,6 +119,21 @@ class ScanStateRestoreTest {
             )
         }
         assertEquals(many, roundTrip(many))
+    }
+
+    @Test
+    fun saver_keepsTheReviewMark() {
+        val pages = listOf(full.copy(cropNeedsReview = true), full.copy(id = "b", cropNeedsReview = false))
+        assertEquals(pages, roundTrip(pages))
+    }
+
+    @Test
+    fun saver_restoresAnOlderSevenFieldEntry() {
+        val old = arrayListOf<Any?>("a", "file:///a", 90, "CLEAN", 100, 0, null)
+        assertEquals(
+            listOf(ScannedPageItem("a", Uri.parse("file:///a"), rotationDegrees = 90)),
+            ScannedPagesSaver.restore(arrayListOf(old))
+        )
     }
 
     // ---- the screens ----
@@ -266,7 +282,7 @@ class ScanStateRestoreTest {
                     if (hang) try { awaitCancellation() } finally { interrupted++ }
                     Uri.parse("$uri/upright")
                 },
-                onImported = { delivered += it }
+                onImported = { uris, _ -> delivered += uris }
             )
             importing = importer.isImporting
             import = importer.import
@@ -285,6 +301,75 @@ class ScanStateRestoreTest {
         val upright = listOf(Uri.parse("file:///a/upright"), Uri.parse("file:///b/upright"))
         assertEquals(listOf(upright, upright), delivered)
         assertTrue("no longer busy", !importing)
+    }
+
+    // ---- the crops of a batch ----
+
+    private val crop = ImportCrop(full.crop, needsReview = false)
+    private val noEdges = ImportCrop(null, needsReview = true)
+
+    private class Batches {
+        val delivered = mutableListOf<List<Pair<Uri, ImportCrop?>>>()
+        val cropped = mutableListOf<Uri>()
+        lateinit var import: (List<Uri>) -> Unit
+    }
+
+    private fun importerContent(autoCrop: Boolean, suggest: suspend (Uri) -> ImportCrop): Batches {
+        val batches = Batches()
+        tester.setContent {
+            val importer = rememberPhotoImporter(
+                normalize = { _, uri -> uri },
+                autoCrop = autoCrop,
+                suggestCrop = { _, uri -> batches.cropped += uri; suggest(uri) },
+                onImported = { uris, crops -> batches.delivered += uris.mapIndexed { i, u -> u to crops.getOrNull(i) } }
+            )
+            batches.import = importer.import
+        }
+        return batches
+    }
+
+    private val three = listOf("a", "b", "c").map { Uri.parse("file:///$it") }
+
+    @Test
+    fun aBatch_isDeliveredOnce_inOrder_withItsCrops() {
+        val batches = importerContent(autoCrop = true) { if (it == three[1]) noEdges else crop }
+        compose.runOnUiThread { batches.import(three) }
+        compose.waitForIdle()
+        assertEquals(listOf(listOf(three[0] to crop, three[1] to noEdges, three[2] to crop)), batches.delivered)
+    }
+
+    @Test
+    fun aRecreationInTheMiddleOfCropping_deliversEveryPhotoOnce() {
+        var hang = true
+        val batches = importerContent(autoCrop = true) {
+            if (hang && it == three[1]) awaitCancellation()
+            crop
+        }
+        compose.runOnUiThread { batches.import(three) }
+        compose.waitForIdle()
+        assertTrue(batches.delivered.isEmpty())
+        hang = false
+        tester.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        assertEquals(listOf(three.map { it to crop }), batches.delivered)
+    }
+
+    @Test
+    fun aSinglePhoto_getsNoCropAndNoMark() {
+        val batches = importerContent(autoCrop = true) { noEdges }
+        compose.runOnUiThread { batches.import(three.take(1)) }
+        compose.waitForIdle()
+        assertEquals(listOf(listOf(three[0] to null)), batches.delivered)
+        assertTrue(batches.cropped.isEmpty())
+    }
+
+    @Test
+    fun withAutoCropOff_aBatchGetsNoCropAndNoMark() {
+        val batches = importerContent(autoCrop = false) { noEdges }
+        compose.runOnUiThread { batches.import(three) }
+        compose.waitForIdle()
+        assertEquals(listOf(three.map { it to null }), batches.delivered)
+        assertTrue(batches.cropped.isEmpty())
     }
 }
 

@@ -55,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -120,12 +121,24 @@ fun DocumentScannerScreen(
     // The page whose crop dialog is open. A single new photo opens it by itself.
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val importer = rememberPhotoImporter { uris ->
+    val importer = rememberPhotoImporter(autoCrop = true) { uris, crops ->
         val added = PdfEngine.mapScanPagesToItems(uris, defaultFilter, defaultIntensity, defaultSharpen)
+            .mapIndexed { i, page -> page.withImportCrop(crops.getOrNull(i)) }
         scannedPages = scannedPages + added
         activePageIndex = scannedPages.lastIndex
         if (cropPageId == null) cropPageId = added.singleOrNull()?.id
     }
+
+    val applyToAll = rememberApplyToAll(
+        pages = { scannedPages },
+        onPages = { scannedPages = it },
+        defaults = { ScanLook(defaultFilter, defaultIntensity, defaultSharpen) },
+        onDefaults = {
+            defaultFilter = it.filterMode
+            defaultIntensity = it.intensity
+            defaultSharpen = it.sharpen
+        }
+    )
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -204,6 +217,7 @@ fun DocumentScannerScreen(
                 )
             )
         },
+        snackbarHost = { SnackbarHost(applyToAll.snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
         modifier = modifier.fillMaxSize()
     ) { innerPadding ->
@@ -459,6 +473,10 @@ fun DocumentScannerScreen(
                                     CompareOriginalBadge(Modifier.align(Alignment.TopStart))
                                 }
                             }
+
+                            if (activePage.cropNeedsReview) {
+                                CropReviewHint(onCrop = { cropPageId = activePage.id })
+                            }
                         }
                     }
                 }
@@ -568,6 +586,7 @@ fun DocumentScannerScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        ApplyToAllButton(scannedPages, activePage) { applyToAll.apply(activePage.id) }
                     }
                 }
 
@@ -612,6 +631,9 @@ fun DocumentScannerScreen(
                                                 .fillMaxSize()
                                                 .graphicsLayer { rotationZ = item.rotationDegrees.toFloat() }
                                         )
+                                        if (item.cropNeedsReview) {
+                                            CropReviewBadge(Modifier.align(Alignment.TopEnd))
+                                        }
                                         Surface(
                                             color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
                                             shape = RoundedCornerShape(topEnd = 8.dp),
@@ -667,7 +689,7 @@ fun DocumentScannerScreen(
         CropPageDialog(
             item = page,
             onApply = { quad ->
-                scannedPages = scannedPages.map { if (it.id == page.id) it.copy(crop = quad) else it }
+                scannedPages = scannedPages.map { if (it.id == page.id) it.withCrop(quad) else it }
                 cropPageId = null
             },
             onDismiss = { cropPageId = null }

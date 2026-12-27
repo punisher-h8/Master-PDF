@@ -53,6 +53,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -134,12 +135,15 @@ fun QuickCameraScreen(
     // The page whose crop dialog is open. A single new photo opens it by itself.
     var cropPageId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val importer = rememberPhotoImporter { uris ->
+    val importer = rememberPhotoImporter(autoCrop = selectedPreset != CameraCapturePreset.PHOTO) { uris, crops ->
         val added = PdfEngine.mapScanPagesToItems(uris, selectedPreset.defaultFilter, defaultIntensity, defaultSharpen)
+            .mapIndexed { i, page -> page.withImportCrop(crops.getOrNull(i)) }
         capturedPages = capturedPages + added
         activeIndex = capturedPages.lastIndex
         if (cropPageId == null) cropPageId = added.singleOrNull()?.id
     }
+
+    val applyToAll = rememberApplyToAll(pages = { capturedPages }, onPages = { capturedPages = it })
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -203,459 +207,470 @@ fun QuickCameraScreen(
     val safeIndex = activeIndex.coerceIn(0, (capturedPages.size - 1).coerceAtLeast(0))
     val activePage = capturedPages.getOrNull(safeIndex)
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 108.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = modifier.fillMaxSize()
-    ) {
-        // Header
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 5.dp, height = 28.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.primary,
-                                        MaterialTheme.colorScheme.tertiary
-                                    )
-                                )
-                            )
-                    )
-                    Text(
-                        text = strings.cameraTitle,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                Text(
-                    text = strings.cameraSubtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // Capture Mode Selector
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CameraCapturePreset.entries.size) { index ->
-                    val preset = CameraCapturePreset.entries[index]
-                    val label = when (preset) {
-                        CameraCapturePreset.DOCUMENT -> strings.cameraModeDoc
-                        CameraCapturePreset.ID_CARD -> strings.cameraModeCard
-                        CameraCapturePreset.PHOTO -> strings.cameraModePhoto
-                    }
-                    FilterChip(
-                        selected = selectedPreset == preset,
-                        onClick = {
-                            playToggle()
-                            selectedPreset = preset
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = preset.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        label = { Text(label) },
-                        modifier = Modifier.testTag("camera_mode_${preset.name.lowercase()}")
-                    )
-                }
-            }
-        }
-
-        if (importer.isImporting) {
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 108.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            // Header
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("camera_import_progress"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
-                }
-            }
-        }
-
-        if (cameraDeniedBanner) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer
-                    ),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text(
-                        text = strings.scannerCameraDenied,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            }
-        }
-
-        // Camera Viewfinder Stage OR Active Captured Preview
-        item {
-            if (activePage == null) {
-                CameraShutterStageCard(
-                    presetLabel = when (selectedPreset) {
-                        CameraCapturePreset.DOCUMENT -> strings.cameraModeDoc
-                        CameraCapturePreset.ID_CARD -> strings.cameraModeCard
-                        CameraCapturePreset.PHOTO -> strings.cameraModePhoto
-                    },
-                    hint = strings.cameraReadyHint,
-                    shutterLabel = strings.cameraShutterBtn,
-                    onShutterClick = triggerCameraCapture
-                )
-            } else {
-                // Hold state is transient: scoped to the page, never saved across recreation.
-                var compareHeld by remember(activePage.id) { mutableStateOf(false) }
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth().testTag("camera_page_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.align(Alignment.CenterVertically)
-                            ) {
-                                Text(
-                                    text = "${strings.onPageLabel} ${safeIndex + 1} / ${capturedPages.size}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                IconButton(
-                                    onClick = {
-                                        playToggle()
-                                        capturedPages = capturedPages.mapIndexed { idx, item ->
-                                            if (idx == safeIndex) {
-                                                item.copy(rotationDegrees = (item.rotationDegrees + 90) % 360)
-                                            } else item
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("camera_rotate_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.RotateRight,
-                                        contentDescription = strings.scannerRotate
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        playToggle()
-                                        cropPageId = activePage.id
-                                    },
-                                    modifier = Modifier.testTag("camera_crop_button")
-                                ) {
-                                    Icon(Icons.Default.Crop, contentDescription = strings.scanCropBtn())
-                                }
-                                CompareHoldButton(
-                                    held = compareHeld,
-                                    onHoldChange = { compareHeld = it },
-                                    modifier = Modifier.testTag("camera_compare_button")
-                                )
-                                IconButton(
-                                    onClick = {
-                                        playToggle()
-                                        val next = capturedPages.toMutableList()
-                                        next.removeAt(safeIndex)
-                                        capturedPages = next
-                                        activeIndex = (safeIndex - 1).coerceAtLeast(0)
-                                    },
-                                    modifier = Modifier.testTag("camera_delete_shot_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = strings.delete,
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
-                        }
-
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(0.8f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            ScanPagePreview(
-                                item = activePage,
-                                contentDescription = "${strings.onPageLabel} ${safeIndex + 1}",
-                                modifier = Modifier.fillMaxSize(),
-                                compareOriginal = compareHeld
-                            )
-                            if (compareHeld) {
-                                CompareOriginalBadge(Modifier.align(Alignment.TopStart))
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = triggerCameraCapture,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("camera_capture_next_button")
-                            ) {
-                                Icon(Icons.Default.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(strings.cameraCaptureAnother, maxLines = 1)
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    playNav()
-                                    pickImagesLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                .size(width = 5.dp, height = 28.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.primary,
+                                            MaterialTheme.colorScheme.tertiary
+                                        )
                                     )
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("camera_add_gallery_button")
-                            ) {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = strings.scannerGalleryBtn)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = strings.scanIntensityLabel(),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "${activePage.filterIntensityPercent}%",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Slider(
-                            value = activePage.filterIntensityPercent.toFloat(),
-                            onValueChange = { newValue ->
-                                val intValue = newValue.toInt()
-                                defaultIntensity = intValue
-                                capturedPages = capturedPages.mapIndexed { idx, item ->
-                                    if (idx == safeIndex) item.copy(filterIntensityPercent = intValue) else item
-                                }
-                            },
-                            valueRange = 0f..100f,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("scan_intensity_slider")
+                                )
                         )
-
-                        val sharpenEnabled = scanSharpenEnabled(activePage.filterMode, activePage.filterIntensityPercent)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = strings.scanSharpenLabel(),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (sharpenEnabled) MaterialTheme.colorScheme.onSurfaceVariant
-                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                            )
-                            Text(
-                                text = "${activePage.sharpenPercent}%",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (sharpenEnabled) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                            )
-                        }
-                        Slider(
-                            value = activePage.sharpenPercent.toFloat(),
-                            onValueChange = { newValue ->
-                                val intValue = newValue.toInt()
-                                defaultSharpen = intValue
-                                capturedPages = capturedPages.mapIndexed { idx, item ->
-                                    if (idx == safeIndex) item.copy(sharpenPercent = intValue) else item
-                                }
-                            },
-                            valueRange = 0f..100f,
-                            enabled = sharpenEnabled,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("scan_sharpen_slider")
+                        Text(
+                            text = strings.cameraTitle,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
-                        if (!sharpenEnabled) {
-                            Text(
-                                text = strings.scanSharpenDisabledHint(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
-                }
-            }
-        }
-
-        // Secondary quick actions when empty
-        if (capturedPages.isEmpty()) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            playNav()
-                            pickImagesLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("camera_empty_gallery_button")
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.scannerGalleryBtn, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            playNav()
-                            onOpenScannerTab()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .testTag("camera_open_scanner_button")
-                    ) {
-                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.cameraOpenScanner, maxLines = 1)
-                    }
-                }
-            }
-        } else {
-            // Thumbnail strip
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${strings.cameraCapturedLabel} (${capturedPages.size})",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = strings.cameraSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        itemsIndexed(capturedPages, key = { _, item -> item.id }) { idx, item ->
-                            val isSelected = idx == safeIndex
-                            Card(
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(
-                                    width = if (isSelected) 2.5.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .size(width = 72.dp, height = 96.dp)
-                                    .clickable { activeIndex = idx }
-                                    .testTag("camera_thumb_$idx")
+                }
+            }
+
+            // Capture Mode Selector
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(CameraCapturePreset.entries.size) { index ->
+                        val preset = CameraCapturePreset.entries[index]
+                        val label = when (preset) {
+                            CameraCapturePreset.DOCUMENT -> strings.cameraModeDoc
+                            CameraCapturePreset.ID_CARD -> strings.cameraModeCard
+                            CameraCapturePreset.PHOTO -> strings.cameraModePhoto
+                        }
+                        FilterChip(
+                            selected = selectedPreset == preset,
+                            onClick = {
+                                playToggle()
+                                selectedPreset = preset
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = preset.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("camera_mode_${preset.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            if (importer.isImporting) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("camera_import_progress"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                    }
+                }
+            }
+
+            if (cameraDeniedBanner) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = strings.scannerCameraDenied,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            }
+
+            // Camera Viewfinder Stage OR Active Captured Preview
+            item {
+                if (activePage == null) {
+                    CameraShutterStageCard(
+                        presetLabel = when (selectedPreset) {
+                            CameraCapturePreset.DOCUMENT -> strings.cameraModeDoc
+                            CameraCapturePreset.ID_CARD -> strings.cameraModeCard
+                            CameraCapturePreset.PHOTO -> strings.cameraModePhoto
+                        },
+                        hint = strings.cameraReadyHint,
+                        shutterLabel = strings.cameraShutterBtn,
+                        onShutterClick = triggerCameraCapture
+                    )
+                } else {
+                    // Hold state is transient: scoped to the page, never saved across recreation.
+                    var compareHeld by remember(activePage.id) { mutableStateOf(false) }
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().testTag("camera_page_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Box(modifier = Modifier.fillMaxSize()) {
-                                    AsyncImage(
-                                        model = item.uri,
-                                        contentDescription = "${strings.onPageLabel} ${idx + 1}",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer { rotationZ = item.rotationDegrees.toFloat() }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.align(Alignment.CenterVertically)
+                                ) {
+                                    Text(
+                                        text = "${strings.onPageLabel} ${safeIndex + 1} / ${capturedPages.size}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
-                                        shape = RoundedCornerShape(topEnd = 8.dp),
-                                        modifier = Modifier.align(Alignment.BottomStart)
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            playToggle()
+                                            capturedPages = capturedPages.mapIndexed { idx, item ->
+                                                if (idx == safeIndex) {
+                                                    item.copy(rotationDegrees = (item.rotationDegrees + 90) % 360)
+                                                } else item
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("camera_rotate_button")
                                     ) {
-                                        Text(
-                                            text = "${idx + 1}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.RotateRight,
+                                            contentDescription = strings.scannerRotate
                                         )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            playToggle()
+                                            cropPageId = activePage.id
+                                        },
+                                        modifier = Modifier.testTag("camera_crop_button")
+                                    ) {
+                                        Icon(Icons.Default.Crop, contentDescription = strings.scanCropBtn())
+                                    }
+                                    CompareHoldButton(
+                                        held = compareHeld,
+                                        onHoldChange = { compareHeld = it },
+                                        modifier = Modifier.testTag("camera_compare_button")
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            playToggle()
+                                            val next = capturedPages.toMutableList()
+                                            next.removeAt(safeIndex)
+                                            capturedPages = next
+                                            activeIndex = (safeIndex - 1).coerceAtLeast(0)
+                                        },
+                                        modifier = Modifier.testTag("camera_delete_shot_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = strings.delete,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(0.8f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surface),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ScanPagePreview(
+                                    item = activePage,
+                                    contentDescription = "${strings.onPageLabel} ${safeIndex + 1}",
+                                    modifier = Modifier.fillMaxSize(),
+                                    compareOriginal = compareHeld
+                                )
+                                if (compareHeld) {
+                                    CompareOriginalBadge(Modifier.align(Alignment.TopStart))
+                                }
+                            }
+
+                            if (activePage.cropNeedsReview) {
+                                CropReviewHint(onCrop = { cropPageId = activePage.id })
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = triggerCameraCapture,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("camera_capture_next_button")
+                                ) {
+                                    Icon(Icons.Default.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.cameraCaptureAnother, maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        playNav()
+                                        pickImagesLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("camera_add_gallery_button")
+                                ) {
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = strings.scannerGalleryBtn)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = strings.scanIntensityLabel(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${activePage.filterIntensityPercent}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = activePage.filterIntensityPercent.toFloat(),
+                                onValueChange = { newValue ->
+                                    val intValue = newValue.toInt()
+                                    defaultIntensity = intValue
+                                    capturedPages = capturedPages.mapIndexed { idx, item ->
+                                        if (idx == safeIndex) item.copy(filterIntensityPercent = intValue) else item
+                                    }
+                                },
+                                valueRange = 0f..100f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scan_intensity_slider")
+                            )
+
+                            val sharpenEnabled = scanSharpenEnabled(activePage.filterMode, activePage.filterIntensityPercent)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = strings.scanSharpenLabel(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (sharpenEnabled) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                )
+                                Text(
+                                    text = "${activePage.sharpenPercent}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (sharpenEnabled) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                )
+                            }
+                            Slider(
+                                value = activePage.sharpenPercent.toFloat(),
+                                onValueChange = { newValue ->
+                                    val intValue = newValue.toInt()
+                                    defaultSharpen = intValue
+                                    capturedPages = capturedPages.mapIndexed { idx, item ->
+                                        if (idx == safeIndex) item.copy(sharpenPercent = intValue) else item
+                                    }
+                                },
+                                valueRange = 0f..100f,
+                                enabled = sharpenEnabled,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scan_sharpen_slider")
+                            )
+                            if (!sharpenEnabled) {
+                                Text(
+                                    text = strings.scanSharpenDisabledHint(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            ApplyToAllButton(capturedPages, activePage) { applyToAll.apply(activePage.id) }
+                        }
+                    }
+                }
+            }
+
+            // Secondary quick actions when empty
+            if (capturedPages.isEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                playNav()
+                                pickImagesLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("camera_empty_gallery_button")
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.scannerGalleryBtn, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                playNav()
+                                onOpenScannerTab()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("camera_open_scanner_button")
+                        ) {
+                            Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.cameraOpenScanner, maxLines = 1)
+                        }
+                    }
+                }
+            } else {
+                // Thumbnail strip
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "${strings.cameraCapturedLabel} (${capturedPages.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            itemsIndexed(capturedPages, key = { _, item -> item.id }) { idx, item ->
+                                val isSelected = idx == safeIndex
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .size(width = 72.dp, height = 96.dp)
+                                        .clickable { activeIndex = idx }
+                                        .testTag("camera_thumb_$idx")
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        AsyncImage(
+                                            model = item.uri,
+                                            contentDescription = "${strings.onPageLabel} ${idx + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer { rotationZ = item.rotationDegrees.toFloat() }
+                                        )
+                                        if (item.cropNeedsReview) {
+                                            CropReviewBadge(Modifier.align(Alignment.TopEnd))
+                                        }
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(topEnd = 8.dp),
+                                            modifier = Modifier.align(Alignment.BottomStart)
+                                        ) {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // Done CTA
-            item {
-                Button(
-                    enabled = !isBusy && !importer.isImporting && capturedPages.isNotEmpty(),
-                    onClick = {
-                        playNav()
-                        showFinishSheet = true
-                    },
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .testTag("camera_save_pdf_button")
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    } else {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = null)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = strings.scanDoneBtn(capturedPages.size),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                // Done CTA
+                item {
+                    Button(
+                        enabled = !isBusy && !importer.isImporting && capturedPages.isNotEmpty(),
+                        onClick = {
+                            playNav()
+                            showFinishSheet = true
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .testTag("camera_save_pdf_button")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = strings.scanDoneBtn(capturedPages.size),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
         }
+        SnackbarHost(applyToAll.snackbar, Modifier.align(Alignment.BottomCenter))
     }
 
     capturedPages.firstOrNull { it.id == cropPageId }?.let { page ->
         CropPageDialog(
             item = page,
             onApply = { quad ->
-                capturedPages = capturedPages.map { if (it.id == page.id) it.copy(crop = quad) else it }
+                capturedPages = capturedPages.map { if (it.id == page.id) it.withCrop(quad) else it }
                 cropPageId = null
             },
             onDismiss = { cropPageId = null }

@@ -39,4 +39,14 @@ class AppStringsCropTest {
         assertEquals("Bottom right corner", EnglishStrings.scanCropBottomRight())
         assertEquals("Bottom left corner", EnglishStrings.scanCropBottomLeft())
     }
+
+    @Test
+    fun `the strings for many pages are right in both languages`() {
+        assertEquals("تطبيق على كل الصفحات", ArabicStrings.scanApplyToAll())
+        assertEquals("Apply to all pages", EnglishStrings.scanApplyToAll())
+        assertEquals("تم التطبيق على كل الصفحات", ArabicStrings.scanAppliedToAll())
+        assertEquals("Applied to all pages", EnglishStrings.scanAppliedToAll())
+        assertEquals("لم نتأكد من حواف الورقة. راجع القص", ArabicStrings.scanCropReview())
+        assertEquals("Page edges not found. Check the crop", EnglishStrings.scanCropReview())
+    }
 }

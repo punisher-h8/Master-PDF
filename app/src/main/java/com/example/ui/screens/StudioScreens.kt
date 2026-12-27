@@ -1217,7 +1217,7 @@ fun ImagesToPdfScreen(
     var fitMode by rememberSaveable { mutableStateOf(ImageFitMode.FIT_MARGIN) }
 
     // The export decodes with BitmapFactory, which ignores EXIF: make photos upright first.
-    val importer = rememberPhotoImporter { upright -> selectedUris = (selectedUris + upright).distinct() }
+    val importer = rememberPhotoImporter { upright, _ -> selectedUris = (selectedUris + upright).distinct() }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)

@@ -600,6 +600,21 @@ sealed interface AppStrings {
         EnglishStrings -> "Has no effect in Black and White"
     }
 
+    fun scanApplyToAll(): String = when (this) {
+        ArabicStrings -> "تطبيق على كل الصفحات"
+        EnglishStrings -> "Apply to all pages"
+    }
+
+    fun scanAppliedToAll(): String = when (this) {
+        ArabicStrings -> "تم التطبيق على كل الصفحات"
+        EnglishStrings -> "Applied to all pages"
+    }
+
+    fun scanCropReview(): String = when (this) {
+        ArabicStrings -> "لم نتأكد من حواف الورقة. راجع القص"
+        EnglishStrings -> "Page edges not found. Check the crop"
+    }
+
     fun scanCropBtn(): String = when (this) {
         ArabicStrings -> "قص"
         EnglishStrings -> "Crop"

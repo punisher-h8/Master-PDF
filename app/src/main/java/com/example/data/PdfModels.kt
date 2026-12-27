@@ -135,7 +135,9 @@ data class ScannedPageItem(
     // 0..100: text-sharpness amount applied on top of the filter (0 = no sharpening).
     val sharpenPercent: Int = 0,
     // Applied first, before the rotation and the filter. Null = the whole image.
-    val crop: CropQuad? = null
+    val crop: CropQuad? = null,
+    // The page edges were looked for and not found: the user should check the crop.
+    val cropNeedsReview: Boolean = false
 )
 
 data class EditablePageSpec(

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +19,8 @@ import com.example.data.CropQuad
 import com.example.data.ScanFilterMode
 import com.example.data.ScannedPageItem
 import com.example.pdf.PdfEngine
+import com.example.pdf.suggestQuad
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -25,7 +28,7 @@ import java.util.UUID
 // What the scanner screens keep when the activity is recreated (the phone is turned, also behind
 // the camera app). Only strings and numbers are saved, never bitmaps: the images are files.
 
-/** Each page is a list of its fields; the crop is its last field, 8 numbers or none. */
+/** Each page is a list of its fields; the crop is 8 numbers or none. Old lists have no 8th field. */
 internal val ScannedPagesSaver = Saver<List<ScannedPageItem>, ArrayList<ArrayList<Any?>>>(
     save = { pages ->
         pages.mapTo(ArrayList()) { page ->
@@ -37,7 +40,8 @@ internal val ScannedPagesSaver = Saver<List<ScannedPageItem>, ArrayList<ArrayLis
                         topLeft.x, topLeft.y, topRight.x, topRight.y,
                         bottomRight.x, bottomRight.y, bottomLeft.x, bottomLeft.y
                     )
-                }
+                },
+                page.cropNeedsReview
             )
         }
     },
@@ -55,7 +59,8 @@ internal val ScannedPagesSaver = Saver<List<ScannedPageItem>, ArrayList<ArrayLis
                         CropPoint(it[0], it[1]), CropPoint(it[2], it[3]),
                         CropPoint(it[4], it[5]), CropPoint(it[6], it[7])
                     )
-                }
+                },
+                cropNeedsReview = f.getOrNull(7) as? Boolean ?: false
             )
         }
     }
@@ -66,6 +71,40 @@ internal val UriListSaver = Saver<List<Uri>, ArrayList<String>>(
     restore = { saved -> saved.map { it.toUri() } }
 )
 
+/** What was found for one photo of a batch: a crop, or that the user should check it. */
+data class ImportCrop(val quad: CropQuad?, val needsReview: Boolean)
+
+private const val IMPORT_CROP_DECODE_MAX_SIDE = 640
+
+/**
+ * Looks for the page in the upright photo at [uri], on a small decode, off the main thread.
+ * Anything but a found page (also an unreadable photo) asks for a check; only cancellation
+ * is thrown.
+ */
+suspend fun suggestImportCrop(
+    context: Context,
+    uri: Uri,
+    decode: (Context, Uri) -> Bitmap? = { c, u -> PdfEngine.decodePreviewSource(c, u, IMPORT_CROP_DECODE_MAX_SIDE) }
+): ImportCrop = withContext(Dispatchers.Default) {
+    val quad = try {
+        decode(context, uri)?.let { bitmap ->
+            try {
+                PdfEngine.suggestQuad(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
+        null
+    }
+    if (quad != null && quad != CropQuad.full() && quad.isUsable()) ImportCrop(quad, needsReview = false)
+    else ImportCrop(null, needsReview = true)
+}
+
 /** See [rememberPhotoImporter]. */
 internal class PhotoImporter(val isImporting: Boolean, val import: (List<Uri>) -> Unit)
 
@@ -74,33 +113,48 @@ internal class PhotoImporter(val isImporting: Boolean, val import: (List<Uri>) -
  * time, and hands each finished batch to [onImported]. The waiting batches are saved state: when
  * the activity is recreated during an import, the running one is cancelled and started again, so
  * no photo is lost. A file it had already written is then unused and goes with the 24 h sweep.
+ *
+ * With [autoCrop] (read when the batch is added) every photo of a batch of two or more comes with
+ * its [ImportCrop], in the same order; otherwise the crops are empty.
  */
 @Composable
 internal fun rememberPhotoImporter(
     normalize: suspend (Context, Uri) -> Uri = { context, uri -> PdfEngine.normalizeImportedImage(context, uri) },
-    onImported: (List<Uri>) -> Unit
+    autoCrop: Boolean = false,
+    suggestCrop: suspend (Context, Uri) -> ImportCrop = { context, uri -> suggestImportCrop(context, uri) },
+    onImported: (uris: List<Uri>, crops: List<ImportCrop>) -> Unit
 ): PhotoImporter {
     val context = LocalContext.current
     val deliver by rememberUpdatedState(onImported)
-    // Each batch is its own id (two batches can hold the same photos) followed by its uris.
+    val cropWanted by rememberUpdatedState(autoCrop)
+    // Each batch is its own id (two batches can hold the same photos), whether to crop it,
+    // and its uris.
     var batches by rememberSaveable { mutableStateOf(ArrayList<ArrayList<String>>()) }
 
     val current = batches.firstOrNull()
     LaunchedEffect(current?.first()) {
         if (current == null) return@LaunchedEffect
-        val upright = current.drop(1).map { normalize(context, it.toUri()) }
+        val photos = current.drop(2)
+        val crop = current[1].toBoolean() && photos.size > 1
+        val upright = ArrayList<Uri>()
+        val crops = ArrayList<ImportCrop>()
+        for (photo in photos) {
+            val uri = normalize(context, photo.toUri())
+            upright.add(uri)
+            if (crop) crops.add(suggestCrop(context, uri))
+        }
         // Together and on the main thread, where the state is saved: a saved state never holds the
         // batch twice or not at all. Explicit, because Compose tests resume an effect on the
         // background thread, and a write from there during a recomposition was sometimes missed.
         withContext(Dispatchers.Main.immediate) {
-            deliver(upright)
+            deliver(upright, crops)
             batches = ArrayList(batches.drop(1))
         }
     }
     val import = remember {
         { uris: List<Uri> ->
             if (uris.isNotEmpty()) {
-                val batch = arrayListOf(UUID.randomUUID().toString())
+                val batch = arrayListOf(UUID.randomUUID().toString(), cropWanted.toString())
                 uris.mapTo(batch) { it.toString() }
                 batches = ArrayList(batches).apply { add(batch) }
             }
